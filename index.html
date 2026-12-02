@@ -71,7 +71,7 @@
               </div>
               <div class="how-body" id="how-body">
                 <h3>What it does</h3>
-                <p>Grade Curve finds natural grade cutoffs that keep similar scores together, within the min and max student limits you set. Drag a boundary to adjust. Cut lines sit at a bar's edge unless a cut splits the scores in that bar. Turn off Limits to fit without those constraints. High and Low change whether the highest grade appears first. Bar width (Auto, or 1–10% of the score range) only changes how the histogram looks, not the grades.</p>
+                <p>Grade Curve finds natural grade cutoffs that keep similar scores together, within the min and max student limits you set. Students with the same score always get the same grade: a cut never splits a tie, which is fair to those students. That's why some exact Limits counts can't be met; when that happens, the app shows the closest curve. Drag a boundary to adjust. Cut lines sit at a bar's edge unless a cut splits the scores in that bar. Turn off Limits to fit without those constraints. High and Low change whether the highest grade appears first. Bar width (Auto, or 1–10% of the score range) only changes how the histogram looks, not the grades.</p>
                 <p>Fit: how much of the score differences your grades capture (100% = every grade holds identical scores).</p>
                 <p>The smooth curve adds a small bell curve around every score (width set by Silverman's rule) and sums them; it shows the overall shape and doesn't change with bar width.</p>
                 <p>Each grade lists its students by full name, highest score first. A name or ID column is optional; without one, that list is hidden.</p>
@@ -83,6 +83,8 @@
                   <tbody><tr><td>Ana</td><td>91</td></tr><tr><td>Ben</td><td>84</td></tr></tbody>
                 </table>
                 <p>It prefers a column named Score, Total, Points, Percent, Mark, Final, Exam, or Midterm, and skips columns that look like IDs. If several columns could be scores, it tells you which one it used. Comma, semicolon, and tab files are accepted. Scores may use a decimal point or comma, a thousands separator, or a % sign. Excel percent cells such as 0.85 are read as 85. If scores look like fractions from 0 to 1, tick “Treat 0–1 as %.” Blank or non-numeric scores are left out and get no grade; other columns are kept as they are.</p>
+                <h3>Limits</h3>
+                <p>Min and max cap how many students can land in each grade. After you edit them, press Enter or Update curve to refit. Students with the same score always get the same grade — a cut never splits a tie, which is fair. That's why some exact counts can't be met. When that happens, Grade Curve still shows the closest curve and explains why in the Limits box.</p>
                 <h3>Privacy</h3>
                 <p>Scores never leave this browser.</p>
                 <p class="how-about">About: Grade Curve began in 2001, when Sriram Natarajan taught psychology at the National University of Singapore and built a CGI web tool for setting grade cutoffs. This late-2026 version runs on <a href="https://zenodo.org/records/24543220" target="_blank" rel="noopener">LEX</a> and <a href="https://www.scala-js.org/" target="_blank" rel="noopener">Scala.js</a>, and was designed with <a href="https://grok.com/product/bot" target="_blank" rel="noopener">Grok Bot</a>. <span id="help-version"></span></p>
@@ -181,8 +183,12 @@
           <button type="button" id="add-grade" class="text-button">Add grade</button>
           <span id="limits-off-hint" class="limits-off-hint" hidden>Limits off</span>
           <button id="clear-limits" type="button" class="text-button" aria-label="Clear limits" title="Clear limits" disabled>Clear</button>
-          <button id="apply" type="button" class="button small" hidden>Apply limits</button>
+          <button id="update-curve" type="button" class="button small" hidden>Update curve</button>
+          <button id="apply" type="button" class="button small" hidden>Use closest limits</button>
         </div>
+        <p id="limits-sum" class="limits-sum" hidden></p>
+        <p id="limits-dirty" class="limits-dirty" hidden>Limits changed, press Enter or Update curve.</p>
+        <div id="limits-note" class="limits-note" role="status" hidden></div>
         <form id="policy-form">
           <div class="table-wrap">
             <table>

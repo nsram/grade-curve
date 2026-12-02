@@ -327,6 +327,295 @@ export function clearLimitBounds({units, n, k = 1}) {
   return {min: String(minPercentForOne(n)), max: '100'};
 }
 
+
+function finiteBound(value) {
+  if (value === '' || value == null) return null;
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function formatLimitValue(value, units) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return '';
+  if (units === 'percent') return String(Number(n.toFixed(4)));
+  return String(Math.round(n));
+}
+
+function gradeLimitName(row, fallback = 'This grade') {
+  const label = String(row?.label || '').trim();
+  return label || fallback;
+}
+
+// Sum of the other grades' minimums. Missing count mins count as 1 (each grade needs a student);
+// missing percent mins count as 0.
+export function otherMinimumsSum(rows, index, {units = 'count'} = {}) {
+  let sum = 0;
+  for (let i = 0; i < rows.length; i++) {
+    if (i === index) continue;
+    const v = finiteBound(rows[i].min);
+    if (units === 'count') sum += v == null ? 1 : v;
+    else sum += v == null ? 0 : v;
+  }
+  return sum;
+}
+
+// Input bounds for one grade given the others. Count: min_j <= N - sum(other mins) and <= N-k+1.
+// Percent: min_j <= 100 - sum(other min%), max <= 100.
+export function rowLimitInputBounds(rows, index, {units = 'count', n} = {}) {
+  const k = Math.max(1, rows.length);
+  if (units === 'percent') {
+    const others = otherMinimumsSum(rows, index, {units});
+    const minMax = Math.max(0, Math.min(100, 100 - others));
+    return {minMin: 0, minMax, maxMin: 0, maxMax: 100};
+  }
+  const cap = countMaxBound(n, k);
+  const others = otherMinimumsSum(rows, index, {units});
+  const size = Number(n);
+  const room = Number.isFinite(size) ? size - others : cap;
+  const minMax = Math.max(1, Math.min(cap, room));
+  return {minMin: 1, minMax, maxMin: 1, maxMax: cap};
+}
+
+// Clamp a policy on commit. Auto-raises max when min exceeds it (unless the user just typed a
+// lower max, in which case min is lowered). Caps mins so other minimums still fit in the class.
+export function clampPolicyLimits(rows, {units = 'count', n, prefer} = {}) {
+  const out = rows.map(r => ({...r}));
+  const notes = [];
+  const invalid = [];
+  const k = out.length;
+  const name = j => gradeLimitName(out[j]);
+  for (let j = 0; j < k; j++) {
+    for (const key of ['min', 'max']) {
+      const raw = out[j][key];
+      const v = finiteBound(raw);
+      if (v == null) {
+        invalid.push({index: j, key, message: name(j) + ' needs a ' + (key === 'min' ? 'minimum' : 'maximum') + '.'});
+      } else if (units === 'count' && !Number.isInteger(v)) {
+        invalid.push({index: j, key, message: 'Enter whole numbers for student counts.'});
+      }
+    }
+  }
+  if (invalid.length) return {ok: false, rows: out, notes, invalid};
+
+  const cap = units === 'percent' ? 100 : countMaxBound(n, k);
+  const fmt = v => formatLimitValue(v, units);
+
+  for (let j = 0; j < k; j++) {
+    let lo = Number(out[j].min), hi = Number(out[j].max);
+    if (lo > hi) {
+      if (prefer && prefer.index === j && prefer.key === 'max') {
+        notes.push(name(j) + ' min lowered to ' + fmt(hi) + ' to match the maximum.');
+        lo = hi;
+      } else {
+        const raised = Math.min(lo, cap);
+        if (raised >= lo) {
+          notes.push(name(j) + ' max raised to ' + fmt(raised) + ' to match the minimum.');
+          hi = raised;
+        } else {
+          notes.push(name(j) + ' min lowered to ' + fmt(raised) + ' so it fits the maximum.');
+          lo = hi = raised;
+        }
+      }
+    }
+    if (hi > cap) {
+      notes.push(name(j) + ' max lowered to ' + fmt(cap) + '.');
+      hi = cap;
+      if (lo > hi) lo = hi;
+    }
+    if (units === 'count' && lo < 1) lo = 1;
+    if (units === 'percent' && lo < 0) lo = 0;
+    out[j].min = fmt(lo);
+    out[j].max = fmt(hi);
+  }
+
+  const over = [];
+  for (let j = 0; j < k; j++) {
+    const bounds = rowLimitInputBounds(out, j, {units, n});
+    if (Number(out[j].min) > bounds.minMax) over.push(j);
+  }
+  const target = prefer && Number.isInteger(prefer.index) && over.includes(prefer.index)
+    ? [prefer.index]
+    : over.length === 1 ? over : [];
+  for (const j of target) {
+    const bounds = rowLimitInputBounds(out, j, {units, n});
+    const others = otherMinimumsSum(out, j, {units});
+    notes.push(name(j) + ' min lowered to ' + fmt(bounds.minMax) +
+      ': other minimums already use ' + fmt(others) + '.');
+    out[j].min = fmt(bounds.minMax);
+    if (Number(out[j].max) < bounds.minMax) out[j].max = fmt(bounds.minMax);
+  }
+  // De-duplicate notes that can repeat across passes.
+  const seen = new Set();
+  const unique = [];
+  for (const note of notes) {
+    if (seen.has(note)) continue;
+    seen.add(note);
+    unique.push(note);
+  }
+  return {ok: true, rows: out, notes: unique, invalid: []};
+}
+
+export function limitsSumLine(rows, {units = 'count', n} = {}) {
+  const mins = rows.map(r => finiteBound(r.min));
+  const maxes = rows.map(r => finiteBound(r.max));
+  if (mins.some(v => v == null) || maxes.some(v => v == null)) return '';
+  const sumMin = mins.reduce((a, b) => a + b, 0);
+  const sumMax = maxes.reduce((a, b) => a + b, 0);
+  if (units === 'percent') {
+    return 'Minimums total ' + Number(sumMin.toFixed(2)) + ' of 100% · maximums total ' + Number(sumMax.toFixed(2)) + '%';
+  }
+  const size = Number(n);
+  const of = Number.isFinite(size) && size >= 0 ? ' of ' + size : '';
+  return 'Minimums total ' + sumMin + of + ' · maximums total ' + sumMax;
+}
+
+function atomForPrefix(target, counts) {
+  for (let i = 0; i < counts.length - 1; i++) {
+    if (counts[i] === target) return {exact: true, atom: i, below: counts[i], above: counts[i]};
+    if (counts[i] < target && target < counts[i + 1]) {
+      return {exact: false, atom: i, below: counts[i], above: counts[i + 1], tied: counts[i + 1] - counts[i]};
+    }
+  }
+  return null;
+}
+
+// Cuts that a fully determined packing (sum of mins or maxes = N) would place inside a tie.
+export function determinedPackingSplits(sizes, values, counts) {
+  if (!Array.isArray(sizes) || !values || !counts) return [];
+  const splits = [];
+  let prefix = 0;
+  const n = counts[counts.length - 1];
+  for (let j = 0; j < sizes.length; j++) {
+    prefix += Number(sizes[j]) || 0;
+    if (prefix <= 0 || prefix >= n) continue;
+    const hit = atomForPrefix(prefix, counts);
+    if (hit && !hit.exact) {
+      splits.push({
+        index: j,
+        prefix,
+        score: values[hit.atom],
+        tied: hit.tied,
+        below: hit.below,
+        above: hit.above
+      });
+    }
+  }
+  return splits;
+}
+
+function suffixSizes(values, counts) {
+  const n = counts[counts.length - 1];
+  return values.map((score, i) => ({score, size: n - counts[i], tied: counts[i + 1] - counts[i]}));
+}
+
+function prefixSizes(values, counts) {
+  return values.map((score, i) => ({score, size: counts[i + 1], tied: counts[i + 1] - counts[i]}));
+}
+
+export function explainLimitInfeasibility({
+  status, labels = [], lower = [], upper = [], bins = [],
+  values = [], counts = [], n, units = 'count', rowMins, rowMaxes
+} = {}) {
+  const size = Number(n);
+  const names = labels.map((l, j) => String(l || '').trim() || ('Grade ' + (j + 1)));
+  const asPct = units === 'percent';
+  const srcMins = Array.isArray(rowMins) ? rowMins.map(Number) : lower.map(Number);
+  const srcMaxes = Array.isArray(rowMaxes) ? rowMaxes.map(Number) : upper.map(Number);
+  const sumMin = srcMins.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
+  const sumMax = srcMaxes.reduce((a, b) => a + (Number.isFinite(b) ? b : 0), 0);
+  const budget = asPct ? 100 : size;
+
+  if (status === 'counts') {
+    if (Number.isFinite(budget) && sumMin > budget + 1e-9) {
+      return (asPct
+        ? 'Minimums add up to ' + Number(sumMin.toFixed(2)) + '%, more than 100%.'
+        : 'Minimums add up to ' + sumMin + ', more than the ' + size + ' students.') +
+        ' The closest curve is shown.';
+    }
+    if (Number.isFinite(budget) && sumMax < budget - 1e-9) {
+      return (asPct
+        ? 'Maximums add up to ' + Number(sumMax.toFixed(2)) + '%, less than 100%.'
+        : 'Maximums add up to ' + sumMax + ', fewer than the ' + size + ' students.') +
+        ' The closest curve is shown.';
+    }
+    return 'These limits cannot cover the class. The closest curve is shown.';
+  }
+
+  const packingMin = Number.isFinite(budget) && Math.abs(sumMin - budget) < 1e-9;
+  const packingMax = Number.isFinite(budget) && Math.abs(sumMax - budget) < 1e-9;
+  const splits = (packingMin ? determinedPackingSplits(lower, values, counts)
+    : packingMax ? determinedPackingSplits(upper, values, counts) : []);
+  const body = [];
+  if ((packingMin || packingMax) && values.length && counts.length) {
+    body.push('These ' + (packingMin ? 'minimums' : 'maximums') +
+      ' add up to the whole class, so each grade would need exactly those counts.');
+  }
+
+  const tieLines = [];
+  if (status === 'ties' && values.length && counts.length) {
+    const suffixes = suffixSizes(values, counts);
+    const prefixes = prefixSizes(values, counts);
+    const k = lower.length;
+    const describe = (name, want, atom, side) => name + " can't have exactly " + want + ': ' + atom.size +
+      ' scored ' + atom.score + ' or ' + side + ' and ' + atom.tied + ' are tied at ' + atom.score + '.';
+    const nearest = (atoms, want, got) => {
+      const match = atoms.find(s => s.size === got);
+      if (match && match.size !== want) return match;
+      return atoms.filter(s => s.size !== want)
+        .sort((a, b) => Math.abs(a.size - want) - Math.abs(b.size - want) || Math.abs(a.size - (got || want)) - Math.abs(b.size - (got || want)))[0];
+    };
+    for (let j = 0; j < k; j++) {
+      const want = packingMin ? lower[j] : packingMax ? upper[j] : lower[j];
+      const got = bins[j]?.count;
+      if (!Number.isFinite(want) || got == null) continue;
+      const meets = got >= lower[j] && (upper[j] == null || got <= upper[j]);
+      const needsExact = (packingMin && got !== lower[j]) || (packingMax && !packingMin && got !== upper[j]);
+      if (meets && !needsExact) continue;
+      if (j === k - 1) {
+        const atom = nearest(suffixes, want, got);
+        if (atom) { tieLines.push({want, got, text: describe(names[j], want, atom, 'above')}); continue; }
+      }
+      if (j === 0) {
+        const atom = nearest(prefixes, want, got);
+        if (atom) { tieLines.push({want, got, text: describe(names[j], want, atom, 'below')}); continue; }
+      }
+      if (got !== want) {
+        tieLines.push({want, got, text: names[j] + " can't have " + want + ' students (closest is ' + got +
+          ') without splitting a tied score.'});
+      }
+    }
+    // Prefer the grade that missed its count by the most (typically the high or low end).
+    // Skip "exactly 1" noise when a larger miss is already explained.
+    tieLines.sort((a, b) => Math.abs(b.got - b.want) - Math.abs(a.got - a.want) || b.want - a.want);
+    if (tieLines.some(l => l.want > 1)) {
+      for (let i = tieLines.length - 1; i >= 0; i--) if (tieLines[i].want <= 1) tieLines.splice(i, 1);
+    }
+  }
+  const splitLines = [];
+  for (const split of splits.slice().sort((a, b) => b.prefix - a.prefix)) {
+    const want = packingMin ? lower[split.index] : upper[split.index];
+    if (!(want > 1)) continue;
+    const line = names[split.index] + " can't have exactly " + want + ': a cut after ' + split.prefix +
+      ' students would split ' + split.tied + ' tied at ' + split.score + '.';
+    splitLines.push(line);
+  }
+  const merged = [];
+  for (const line of [...tieLines.map(l => l.text), ...splitLines]) {
+    if (!merged.includes(line)) merged.push(line);
+  }
+  body.push(...merged);
+  if (!body.length) {
+    if (status === 'ties') return 'These counts cannot keep tied scores together. The closest curve is shown.';
+    if (status && status !== 'feasible') return 'These limits cannot all be met. The closest curve is shown.';
+    return '';
+  }
+  const kept = body.slice(0, 3);
+  if (!kept.some(l => /closest curve/.test(l))) kept.push('The closest curve is shown.');
+  return kept.join(' ');
+}
+
+
+
 // ---------------------------------------------------------------------------------------------
 // Grade count changes and presets. Rows are {label, min, max} with string bounds, lowest grade first.
 // ---------------------------------------------------------------------------------------------

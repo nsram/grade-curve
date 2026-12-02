@@ -4,7 +4,7 @@ import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
 import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, scoreMenuColumns, looksLikeHeader,
   percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, PRESETS, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
   rosterFullName, rosterByGrade, nearPopText,
-  varianceRetained, countMaxBound, clampCountRowMaxes, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
+  varianceRetained, countMaxBound, clampCountRowMaxes, clearLimitBounds, rowLimitInputBounds, clampPolicyLimits, limitsSumLine, explainLimitInfeasibility, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
   findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, DEFAULT_EXAMPLE_ID, gradePalette,
   studentCount, DEFAULT_PALETTE, PALETTE_IDS, PALETTE_ROWS, paletteAppearance, MOTION_MS, motionEase, allowMotion } from './lib.js';
 
@@ -68,6 +68,7 @@ let edit = 0;
 let inspection = 0;
 let busy = false;
 let freshPolicyOnLoad = false;
+let limitsDirty = false;
 function showStartError(message) {
   try { clearTimeout(window.__gradeCurveBoot); window.__gradeCurveBoot = 0; } catch {}
   const dataset = document.getElementById('dataset');
@@ -197,6 +198,21 @@ function scheduleFit(delay = FIT_DELAY_MS) {
   fitTimer = setTimeout(() => { fitTimer = 0; void solve(); }, delay);
 }
 function changed(options = {}) {
+  if (useLimits && limitsDirty) {
+    const result = clampPolicyLimits(rows, {units, n: dataset?.n ?? 50000});
+    if (!result.ok) {
+      showLimitsNote(result.invalid[0]?.message || 'Enter a minimum and maximum for each grade.', 'error');
+      limitsDirty = true;
+      save();
+      fillPresetMenu();
+      paintLimitsChrome();
+      update();
+      return;
+    }
+    rows = result.rows;
+    limitsDirty = false;
+    if (result.notes.length) showLimitsNote(result.notes.join(' '));
+  }
   edit++;
   inspection++;
   const fit = currentFit();
@@ -211,6 +227,125 @@ function changed(options = {}) {
   if (options.fit === false) return;
   scheduleFit(options.immediate ? 0 : FIT_DELAY_MS);
 }
+
+function classSizeForLimits() { return dataset?.n ?? 50000; }
+function showLimitsNote(message = '', kind = '') {
+  const el = $('limits-note');
+  if (!el) return;
+  el.textContent = message || '';
+  el.hidden = !message;
+  if (kind) el.dataset.kind = kind;
+  else delete el.dataset.kind;
+}
+function paintLimitsChrome() {
+  const sum = $('limits-sum');
+  if (sum) {
+    const text = dataset && useLimits ? limitsSumLine(rows, {units, n: dataset.n}) : '';
+    sum.textContent = text;
+    sum.hidden = !text;
+  }
+  const dirty = $('limits-dirty');
+  const btn = $('update-curve');
+  const showDirty = !!(useLimits && limitsDirty && dataset);
+  if (dirty) dirty.hidden = !showDirty;
+  if (btn) {
+    btn.hidden = !showDirty;
+    btn.disabled = !showDirty;
+  }
+  if (!useLimits) {
+    const note = $('limits-note');
+    if (note) note.hidden = true;
+  }
+}
+function syncLimitInputBounds() {
+  const n = classSizeForLimits();
+  [...document.querySelectorAll('#grade-rows tr')].forEach(tr => {
+    const j = Number(tr.dataset.index);
+    if (!Number.isFinite(j) || !rows[j]) return;
+    const b = rowLimitInputBounds(rows, j, {units, n});
+    const nums = tr.querySelectorAll('input[type=number]');
+    if (nums[0]) { nums[0].min = String(b.minMin); nums[0].max = String(b.minMax); }
+    if (nums[1]) { nums[1].min = String(b.maxMin); nums[1].max = String(b.maxMax); }
+  });
+}
+function clearLimitPendingMarks() {
+  document.querySelectorAll('#grade-rows input.limit-pending').forEach(el => el.classList.remove('limit-pending'));
+}
+function inputsForGrade(index) {
+  const tr = [...document.querySelectorAll('#grade-rows tr')].find(t => Number(t.dataset.index) === index);
+  return tr ? [...tr.querySelectorAll('input[type=number]')] : [];
+}
+function onLimitFieldInput(row, key, input) {
+  row[key] = input.value;
+  const j = rows.indexOf(row);
+  if (units === 'count' && key === 'max') {
+    const cap = countCap();
+    const v = Number(row.max);
+    if (Number.isFinite(v) && v > cap) {
+      row.max = String(cap);
+      input.value = row.max;
+    }
+  }
+  const v = Number(row[key]);
+  if (Number.isFinite(v) && j >= 0) {
+    const nums = inputsForGrade(j);
+    if (key === 'min' && Number.isFinite(Number(row.max)) && Number(row.max) < v) {
+      const cap = units === 'percent' ? 100 : countCap();
+      const raised = Math.min(cap, v);
+      row.max = String(raised);
+      if (nums[1]) nums[1].value = row.max;
+      showLimitsNote((row.label || 'This grade') + ' max raised to ' + row.max + ' to match the minimum.');
+    }
+    if (key === 'max' && Number.isFinite(Number(row.min)) && Number(row.min) > v) {
+      row.min = String(v);
+      if (nums[0]) nums[0].value = row.min;
+      showLimitsNote((row.label || 'This grade') + ' min lowered to ' + row.min + ' to match the maximum.');
+    }
+  }
+  const raw = row[key];
+  const pending = raw === '' || !Number.isFinite(Number(raw)) || (units === 'count' && raw !== '' && !Number.isInteger(Number(raw)));
+  input.classList.toggle('limit-pending', pending);
+  limitsDirty = true;
+  save();
+  fillPresetMenu();
+  syncLimitInputBounds();
+  paintLimitsChrome();
+}
+function commitLimitEdits({immediate = true, prefer} = {}) {
+  clearLimitPendingMarks();
+  if (!useLimits) {
+    limitsDirty = false;
+    paintLimitsChrome();
+    return true;
+  }
+  const result = clampPolicyLimits(rows, {units, n: dataset?.n ?? 50000, prefer});
+  if (!result.ok) {
+    for (const item of result.invalid) {
+      const nums = inputsForGrade(item.index);
+      const el = item.key === 'min' ? nums[0] : nums[1];
+      if (el) el.classList.add('limit-pending');
+    }
+    showLimitsNote(result.invalid[0]?.message || 'Enter a minimum and maximum for each grade.', 'error');
+    limitsDirty = true;
+    paintLimitsChrome();
+    return false;
+  }
+  rows = result.rows;
+  limitsDirty = false;
+  if (result.notes.length) showLimitsNote(result.notes.join(' '));
+  else {
+    const el = $('limits-note');
+    if (el && (el.dataset.kind === 'error' || el.dataset.kind === 'infeasible')) showLimitsNote('');
+  }
+  save();
+  fillPresetMenu();
+  limitInputs();
+  paintLimitsChrome();
+  if (immediate && dataset) changed({immediate: true});
+  else update();
+  return true;
+}
+
 function gradeCap() { return Math.min(15, dataset?.d ?? 15); }
 function countCap(k = rows.length) { return countMaxBound(dataset?.n ?? 50000, k); }
 function clampPolicyCountMaxes() {
@@ -221,12 +356,16 @@ function clampPolicyCountMaxes() {
 }
 function addGrade() {
   if (rows.length >= gradeCap()) return;
+  if (limitsDirty && !commitLimitEdits({immediate: false})) return;
+  limitsDirty = false;
   rows = resizeRows(rows, rows.length + 1, {units, n: dataset?.n ?? 50000});
   changed({immediate: true});
   limitInputs();
 }
 function removeGrade(index) {
   if (rows.length <= 1) return;
+  if (limitsDirty && !commitLimitEdits({immediate: false})) return;
+  limitsDirty = false;
   rows = rows.filter((_, j) => j !== index);
   changed({immediate: true});
   limitInputs();
@@ -272,22 +411,22 @@ function limitInputs() {
         td.append(chip, input);
       } else {
         input.type = 'number';
-        input.min = units === 'count' && key === 'min' ? '1' : '0';
-        input.max = String(units === 'percent' ? 100 : countCap());
-        input.step = 'any';
-      }
-      input.addEventListener('input', () => {
-        row[key] = input.value;
-        if (units === 'count' && key === 'max') {
-          const cap = countCap();
-          const v = Number(row.max);
-          if (Number.isFinite(v) && v > cap) {
-            row.max = String(cap);
-            input.value = row.max;
-          }
+        const bounds = rowLimitInputBounds(rows, j, {units, n: classSizeForLimits()});
+        if (key === 'min') {
+          input.min = String(bounds.minMin);
+          input.max = String(bounds.minMax);
+        } else {
+          input.min = String(bounds.maxMin);
+          input.max = String(bounds.maxMax);
         }
-        changed();
-      });
+        input.step = units === 'count' ? '1' : 'any';
+      }
+      if (key === 'label') {
+        input.addEventListener('input', () => {row[key] = input.value; changed();});
+      } else {
+        input.addEventListener('input', () => onLimitFieldInput(row, key, input));
+        input.addEventListener('change', () => commitLimitEdits({prefer: {index: j, key}}));
+      }
       if (key !== 'label') td.append(input);
     }
     const students = tr.insertCell();
@@ -377,51 +516,52 @@ async function solve() {
   ++inspection;
   clearTimeout(fitTimer);
   fitTimer = 0;
-  solution = manualFit = proposed = activeLimits = null;
   try {
     const limits = solverLimits();
-    activeLimits = useLimits ? limits : null;
     busy = true;
-    setFitStatus('busy');
-    alert();
-    update();
+    setFitStatus('updating');
     const result = await call('solve', limits);
     if (version !== generation || revision !== edit) return;
     solution = result;
     busy = false;
     const blocked = useLimits && result.status !== 'feasible';
     setFitStatus(blocked ? 'proposed' : 'ready');
+    activeLimits = useLimits ? limits : null;
     if (blocked) {
       proposed = rows.map((row, j) => ({
         label: row.label, min: String(Math.min(limits.lower[j], result.fit.bins[j].count)),
         max: String(Math.max(limits.upper[j], result.fit.bins[j].count))
       }));
-      const reason = limits.note || (result.status === 'ties'
-        ? 'These counts cannot keep tied scores together.'
-        : 'These limits cannot cover the class.');
-      let tieDetail = '';
-      if (result.status === 'ties') {
-        const maxGrade = Math.max(...limits.upper);
-        const blocked = dataset.values.findIndex((_, j) => dataset.counts[j+1] - dataset.counts[j] > maxGrade);
-        if (blocked >= 0) {
-          const tied = dataset.counts[blocked+1] - dataset.counts[blocked];
-          tieDetail = ' ' + tied + ' students at ' + dataset.values[blocked] + ' exceed every maximum.';
-        }
-      }
-      const changes = proposed.flatMap((row, j) => {
-        const adjustments = [];
-        if (Number(row.min) !== limits.lower[j]) adjustments.push('min ' + limits.lower[j] + ' → ' + row.min);
-        if (Number(row.max) !== limits.upper[j]) adjustments.push('max ' + limits.upper[j] + ' → ' + row.max);
-        return adjustments.length ? [row.label + ' (' + adjustments.join(', ') + ')'] : [];
+      const message = limits.note || explainLimitInfeasibility({
+        status: result.status,
+        labels: rows.map(r => r.label),
+        lower: limits.lower,
+        upper: limits.upper,
+        bins: result.fit.bins,
+        values: dataset.values,
+        counts: dataset.counts,
+        n: dataset.n,
+        units,
+        rowMins: rows.map(r => Number(r.min)),
+        rowMaxes: rows.map(r => Number(r.max))
       });
-      alert(reason + tieDetail + ' Closest change: ' + changes.join(' · '));
+      showLimitsNote(message, 'infeasible');
+    } else {
+      proposed = null;
+      if (useLimits) {
+        const el = $('limits-note');
+        if (el && el.dataset.kind === 'infeasible') showLimitsNote('');
+      }
     }
     update();
   } catch (error) {
     if (version !== generation || revision !== edit) return;
     busy = false;
-    setFitStatus('error');
-    alert(error.message, true);
+    setFitStatus(solution ? (proposed ? 'proposed' : 'ready') : 'error');
+    const msg = error.message || 'These limits could not be applied.';
+    const limitIssue = /label|minimum|maximum|whole number|percent|grade|student|limit|Load scores|distinct/i.test(msg);
+    if (limitIssue) showLimitsNote(msg, 'error');
+    else alert(msg, true);
     update();
   }
 }
@@ -530,7 +670,7 @@ function renderResults(fit) {
   }
   const outside = (j, n) => activeLimits && (n < activeLimits.lower[j] || n > activeLimits.upper[j]);
   context.textContent = manualFit ? 'Adjusted by hand.'
-    : proposed ? 'Limits cannot all be met. This is the closest curve.'
+    : proposed ? 'Closest curve for these limits.'
     : dataset.n.toLocaleString() + ' students.';
   const palette = gradePalette(rows.length, colorScheme, paletteAppearance());
   const lines = resultLines({labels: rows.map(r => r.label.trim()), bins: fit.bins, total: dataset.n, format: nfmt, outside, highFirst: highFirst.results});
@@ -614,6 +754,7 @@ function update() {
   plot.scheme = colorScheme;
   plot.set(dataset, fit?.cuts, reference?.cuts, rows.map(r => r.label), $('show-reference').checked, highFirst.chart);
   paintGradeNames(fit?.cuts, rows.map(r => r.label), dataset);
+  paintLimitsChrome();
 }
 async function manual(cuts) {
   clearTransientMessages();
@@ -1127,11 +1268,14 @@ document.addEventListener('keydown', event => {
 });
 
 $('policy-form').noValidate = true;
-$('policy-form').addEventListener('submit', event => {event.preventDefault(); if (dataset) scheduleFit(0); });
+$('policy-form').addEventListener('submit', event => {event.preventDefault(); commitLimitEdits({immediate: true}); });
+if ($('update-curve')) $('update-curve').addEventListener('click', () => commitLimitEdits({immediate: true}));
 $('apply').addEventListener('click', () => {
   if (!proposed) return;
   rows = proposed;
   units = 'count';
+  limitsDirty = false;
+  showLimitsNote('');
   changed({immediate: true});
   limitInputs();
 });
@@ -1221,6 +1365,8 @@ $('palette-picker').addEventListener('keydown', event => {
 syncPalettePicker();
 $('clear-limits').addEventListener('click', () => {
   if (!dataset) return;
+  limitsDirty = false;
+  showLimitsNote('');
   const bounds = clearLimitBounds({units, n: dataset.n, k: rows.length});
   rows = rows.map(r => ({...r, min: bounds.min, max: bounds.max}));
   changed({immediate: true});
@@ -1228,6 +1374,7 @@ $('clear-limits').addEventListener('click', () => {
 });
 $('add-grade').addEventListener('click', addGrade);
 $('k').addEventListener('change', () => {
+  if (limitsDirty && !commitLimitEdits({immediate: false})) return;
   const k = Math.max(1, Math.min(15, Math.trunc(Number($('k').value) || 1)));
   if (k !== rows.length) {
     rows = resizeRows(rows, k, {units, n: dataset?.n ?? 50000});
@@ -1238,6 +1385,8 @@ $('k').addEventListener('change', () => {
 $('preset').addEventListener('change', () => {
   const key = $('preset').value;
   if (!key) return;
+  limitsDirty = false;
+  showLimitsNote('');
   const applied = applyPreset(key, savedPresets, {n: dataset?.n});
   if (!applied) return;
   rows = applied.rows;
