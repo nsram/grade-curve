@@ -624,7 +624,7 @@ export function sortByScoreHighToLow(records) {
   return [...(records || [])].sort((a, b) => (b.score - a.score) || ((a.row || 0) - (b.row || 0)));
 }
 
-// Name shown in the by-grade list: last whitespace token, or the ID when there is no name.
+// Last-token form of a student label, or the ID when there is no name.
 export function rosterDisplayName(record) {
   const who = String(record?.who || '').trim();
   if (who && !/^Row /.test(who)) {
@@ -634,6 +634,15 @@ export function rosterDisplayName(record) {
   const fallback = String(record?.nameFallback || '').trim();
   if (/^ID /.test(fallback)) return fallback.slice(3).trim();
   if (fallback && !/^Row /.test(fallback)) return lastToken(fallback);
+  return '';
+}
+
+// Full name as shown in bar hover and grade rows (not last-name-only).
+export function rosterFullName(record) {
+  const who = String(record?.who || '').trim();
+  if (who && !/^Row /.test(who)) return who;
+  const fallback = String(record?.nameFallback || '').trim();
+  if (fallback && !/^Row /.test(fallback)) return fallback;
   return '';
 }
 

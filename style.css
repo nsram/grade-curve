@@ -319,6 +319,8 @@ td.grade-cell { display: flex; align-items: center; gap: 6px; }
 .bar-tip { position: absolute; z-index: 8; max-width: min(200px, calc(100% - 16px)); padding: 5px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--menu-bg); box-shadow: var(--shadow-tip); font-size: .7rem; line-height: 1.25; color: var(--ink); pointer-events: none; }
 .bar-tip strong { display: block; margin-bottom: 2px; color: var(--deep); font-weight: 700; }
 .bar-tip p { margin: 0; overflow-wrap: anywhere; }
+.bar-tip-seg + .bar-tip-seg { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--line); }
+.bar-tip-arrow { color: var(--muted); font-weight: 500; }
 #delete-preset { color: var(--danger); }
 @media (max-width: 520px) {
   .chart-tools { width: 100%; justify-content: flex-start; gap: 8px; }

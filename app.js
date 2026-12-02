@@ -3,7 +3,7 @@ import { APP_VERSION } from './version.js';
 import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
 import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, scoreMenuColumns, looksLikeHeader,
   percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, PRESETS, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
-  rosterDisplayName, rosterByGrade, nearPopText,
+  rosterFullName, rosterByGrade, nearPopText,
   varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
   findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, gradePalette,
   studentCount, DEFAULT_PALETTE, PALETTE_IDS, PALETTE_ROWS, paletteAppearance, MOTION_MS, motionEase, allowMotion } from './lib.js';
@@ -746,7 +746,7 @@ function paintGradeNames(cuts, labels, data) {
   const groups = rosterByGrade({
     values: data.values, cuts, labels,
     records: accepted,
-    nameFor: rosterDisplayName
+    nameFor: rosterFullName
   });
   const byIndex = new Map(groups.map((group, j) => [String(j), group]));
   const built = [];

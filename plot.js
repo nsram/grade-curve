@@ -111,6 +111,27 @@ export function histogramBarCount(n, width = 'auto') {
   return Math.max(1, Math.round(100 / pct));
 }
 
+
+export function barTipSegments(indices, cuts, labels, highFirst) {
+  if (!indices?.length) return [];
+  if (!cuts?.length || !labels?.length) return [{kind: 'whole', indices}];
+  const segs = [];
+  for (let g = 0; g < labels.length; g++) {
+    const lo = cuts[g], hi = cuts[g + 1];
+    const part = indices.filter(j => j >= lo && j < hi);
+    if (part.length) segs.push({grade: g, label: labels[g], indices: part});
+  }
+  if (segs.length <= 1) return [{kind: 'whole', indices, label: segs[0]?.label, grade: segs[0]?.grade}];
+  const ordered = highFirst ? [...segs].reverse() : segs;
+  if (ordered.length === 2) {
+    return [
+      {kind: 'left', arrow: '←', ...ordered[0]},
+      {kind: 'right', arrow: '→', ...ordered[1]}
+    ];
+  }
+  return ordered.map(s => ({kind: 'grade', ...s}));
+}
+
 export function snapCutT(gapT, cut, barValues) {
   if (!barValues?.length || !Number.isFinite(gapT)) return gapT;
   const bars = barValues.length;
@@ -508,25 +529,62 @@ export class ScorePlot {
     return found ? found.bar : null;
   }
 
-  showTip(bar) {
-    if (!this.tip || !this.dataset) return;
-    const indices = this.barValues[bar];
-    if (!indices.length) { this.hideTip(); return; }
+  describeIndices(indices) {
     const format = n => Number.isFinite(n) ? n.toLocaleString(undefined, {maximumSignificantDigits: 6}) : String(n);
-    const lo = this.dataset.values[indices[0]], hi = this.dataset.values[indices[indices.length-1]];
-    const total = indices.reduce((n, j) => n + (this.dataset.counts[j+1] - this.dataset.counts[j]), 0);
-    const title = (lo === hi ? format(lo) : format(lo) + '–' + format(hi))
-      + ' · ' + total.toLocaleString() + (total === 1 ? ' student' : ' students');
+    const values = this.dataset.values;
+    const counts = this.dataset.counts;
+    const lo = values[indices[0]], hi = values[indices[indices.length - 1]];
+    const total = indices.reduce((n, j) => n + (counts[j + 1] - counts[j]), 0);
+    const range = lo === hi ? format(lo) : format(lo) + '–' + format(hi);
+    const countText = total.toLocaleString() + (total === 1 ? ' student' : ' students');
     const people = [];
     for (const j of indices) {
-      const score = this.dataset.values[j];
+      const score = values[j];
       for (const r of (this.studentsAt(score) || [])) {
         if (r.who && !/^Row /.test(r.who)) people.push(r);
       }
     }
     const list = joinBarNames(sortByScoreHighToLow(people).map(r => r.who));
-    this.tip.replaceChildren(Object.assign(document.createElement('strong'), {textContent: title}));
-    if (list) this.tip.append(Object.assign(document.createElement('p'), {textContent: list}));
+    return {range, total, countText, list, title: range + ' · ' + countText};
+  }
+
+  paintTipSegment(seg, stats) {
+    const wrap = document.createElement('div');
+    wrap.className = 'bar-tip-seg';
+    wrap.dataset.side = seg.kind;
+    wrap.dataset.count = String(stats.total);
+    wrap.dataset.range = stats.range;
+    if (seg.label) wrap.dataset.grade = seg.label;
+    const title = document.createElement('strong');
+    if (seg.arrow) {
+      const arrow = document.createElement('span');
+      arrow.className = 'bar-tip-arrow';
+      arrow.setAttribute('aria-hidden', 'true');
+      arrow.textContent = seg.arrow;
+      title.append(arrow, document.createTextNode(' ' + stats.title));
+    } else if (seg.kind === 'grade' && seg.label) {
+      title.textContent = seg.label + ' ' + stats.title;
+    } else {
+      title.textContent = stats.title;
+    }
+    wrap.append(title);
+    if (stats.list) wrap.append(Object.assign(document.createElement('p'), {textContent: stats.list}));
+    return wrap;
+  }
+
+  showTip(bar) {
+    if (!this.tip || !this.dataset) return;
+    const indices = this.barValues[bar];
+    if (!indices.length) { this.hideTip(); return; }
+    const segments = barTipSegments(indices, this.cuts, this.labels, this.highFirst);
+    this.tip.replaceChildren();
+    if (segments.length <= 1 || segments[0].kind === 'whole') {
+      const stats = this.describeIndices(indices);
+      this.tip.append(Object.assign(document.createElement('strong'), {textContent: stats.title}));
+      if (stats.list) this.tip.append(Object.assign(document.createElement('p'), {textContent: stats.list}));
+    } else {
+      this.tip.append(...segments.map(seg => this.paintTipSegment(seg, this.describeIndices(seg.indices))));
+    }
     this.tip.hidden = false;
     this.openBar = bar;
     const width = this.host.clientWidth, height = this.host.clientHeight;
