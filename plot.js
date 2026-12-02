@@ -27,6 +27,106 @@ const TOP = 19;
 const BOTTOM = 44;
 const maxLabels = 8;
 
+const NICE_MANTISSAS = [1, 2, 5];
+
+export function tickDecimals(step) {
+  if (!Number.isFinite(step) || step <= 0) return 0;
+  const n = Number(step.toPrecision(12));
+  if (n >= 1) return 0;
+  const exp = Math.floor(Math.log10(n));
+  return Math.max(0, -exp);
+}
+
+export function formatTickValue(value, decimals) {
+  return Number(value.toFixed(decimals)).toLocaleString(undefined, {
+    minimumFractionDigits: decimals,
+    maximumFractionDigits: decimals
+  });
+}
+
+function countTicks(lo, hi, step) {
+  const startK = Math.ceil(lo / step - 1e-12);
+  const endK = Math.floor(hi / step + 1e-12);
+  return Math.max(0, endK - startK + 1);
+}
+
+export function niceTickStep(lo, hi, targetCount, maxCount = maxLabels) {
+  const range = hi - lo;
+  if (!(range > 0) || !Number.isFinite(range)) return null;
+  const target = Math.max(1, targetCount);
+  const cap = Math.max(1, maxCount);
+  const rough = range / target;
+  const exp0 = Math.floor(Math.log10(rough));
+  const candidates = [];
+  for (let e = exp0 - 2; e <= exp0 + 2; e++) {
+    const pow = 10 ** e;
+    for (const m of NICE_MANTISSAS) candidates.push(m * pow);
+  }
+  let best = null, bestScore = Infinity;
+  for (const step of candidates) {
+    if (!(step > 0) || !Number.isFinite(step)) continue;
+    const n = countTicks(lo, hi, step);
+    if (n < 1) continue;
+    const over = n > cap ? (n - cap) * 100 : 0;
+    const under = n < 2 && cap >= 2 ? 50 : 0;
+    const score = over + under + Math.abs(n - target);
+    if (score < bestScore || (score === bestScore && step > best)) {
+      bestScore = score;
+      best = step;
+    }
+  }
+  return best;
+}
+
+export function niceAxisTicks(lo, hi, targetCount, maxCount = maxLabels) {
+  if (!Number.isFinite(lo) || !Number.isFinite(hi)) return [];
+  if (lo === hi) {
+    const s = Number(lo).toString();
+    const decimals = s.includes('e') || s.includes('E') ? tickDecimals(Math.abs(lo) || 1) : (s.split('.')[1] || '').length;
+    return [{value: lo, label: formatTickValue(lo, decimals)}];
+  }
+  const loV = Math.min(lo, hi), hiV = Math.max(lo, hi);
+  const step = niceTickStep(loV, hiV, targetCount, maxCount);
+  if (!step) return [];
+  const decimals = tickDecimals(step);
+  const startK = Math.ceil(loV / step - 1e-12);
+  const endK = Math.floor(hiV / step + 1e-12);
+  const ticks = [];
+  for (let k = startK; k <= endK; k++) {
+    const value = Number((k * step).toFixed(decimals));
+    if (value < loV - step * 1e-12 || value > hiV + step * 1e-12) continue;
+    ticks.push({value, label: formatTickValue(value, decimals)});
+  }
+  return ticks;
+}
+
+
+export const BAR_WIDTH_IDS = ['auto', '1', '2', '5', '10'];
+
+export function histogramBarCount(n, width = 'auto') {
+  const auto = Math.max(8, Math.min(42, Math.ceil(Math.sqrt(Math.max(0, n || 0)) * 2.4)));
+  if (width == null || width === '' || width === 'auto') return auto;
+  const pct = Number(width);
+  if (!Number.isFinite(pct) || pct <= 0) return auto;
+  return Math.max(1, Math.round(100 / pct));
+}
+
+export function snapCutT(gapT, cut, barValues) {
+  if (!barValues?.length || !Number.isFinite(gapT)) return gapT;
+  const bars = barValues.length;
+  const bin = Math.min(bars - 1, Math.max(0, Math.floor(gapT * bars)));
+  const indices = barValues[bin];
+  if (!indices?.length) return gapT;
+  let below = 0, above = 0;
+  for (const j of indices) {
+    if (j < cut) below++;
+    else above++;
+  }
+  if (below && !above) return (bin + 1) / bars;
+  if (above && !below) return bin / bars;
+  return gapT;
+}
+
 function lerp(a, b, t) { return a + (b - a) * t; }
 
 function lerpSwatch(a, b, t) {
@@ -75,6 +175,7 @@ export class ScorePlot {
     Object.assign(this, {host, canvas, handles, summary, onCut,
       tip: options.tip, studentsAt: options.studentsAt || (() => [])});
     this.highFirst = false;
+    this.barWidth = 'auto';
     this.scheme = DEFAULT_PALETTE;
     this.hits = [];
     this.openBar = null;
@@ -98,6 +199,7 @@ export class ScorePlot {
     if (this.highFirst !== !!highFirst) this.hideTip();
     this.highFirst = !!highFirst;
     this.host.dataset.highFirst = this.highFirst ? '1' : '0';
+    this.host.dataset.barWidth = String(this.barWidth || 'auto');
     this.host.dataset.cuts = this.cuts ? this.cuts.join(',') : '';
     this.host.dataset.reference = this.reference ? this.reference.join(',') : '';
     this.host.dataset.palette = this.scheme || DEFAULT_PALETTE;
@@ -135,12 +237,16 @@ export class ScorePlot {
     };
   }
 
+  cutAtT(cut) {
+    return snapCutT(this.gaps[cut], cut, this.barValues);
+  }
+
   cutTs(cuts) {
     if (!cuts || !this.gaps) return null;
     return cuts.map((cut, i, arr) => {
       if (i === 0) return 0;
       if (i === arr.length - 1) return 1;
-      return this.gaps[cut];
+      return this.cutAtT(cut);
     });
   }
 
@@ -188,13 +294,42 @@ export class ScorePlot {
     this.gaps = normalized.map((x, j) => j ? (x + normalized[j-1])/2 : 0);
     this.lo = lo;
     this.hi = hi;
-    const bars = Math.max(8, Math.min(42, Math.ceil(Math.sqrt(n) * 2.4)));
+    const bars = histogramBarCount(n, this.barWidth);
     this.frequency = new Array(bars).fill(0);
     this.barValues = Array.from({length: bars}, () => []);
     for (let j = 0; j < d; j++) {
       const bin = Math.min(bars - 1, Math.max(0, Math.floor(normalized[j] * bars)));
       this.frequency[bin] += counts[j+1] - counts[j];
       this.barValues[bin].push(j);
+    }
+  }
+
+  setBarWidth(width) {
+    const next = BAR_WIDTH_IDS.includes(String(width)) ? String(width) : 'auto';
+    const changed = this.barWidth !== next;
+    this.barWidth = next;
+    this.host.dataset.barWidth = next;
+    if (!this.dataset) {
+      this.draw();
+      return;
+    }
+    if (changed) this.prepare();
+    const target = this.snapshot();
+    this.targetVisual = target;
+    const from = this.visual;
+    const canAnimate = changed && !this.drag && allowMotion() && from && target
+      && from.cutT && target.cutT && from.cutT.length === target.cutT.length
+      && from.palette.length === target.palette.length
+      && from.highFirst === target.highFirst;
+    if (canAnimate && visualsDiffer(from, target)) {
+      this.fromVisual = from;
+      this.motionStart = performance.now();
+      if (!this.motionRaf) this.motionRaf = requestAnimationFrame(now => this.tickMotion(now));
+      this.host.dataset.animating = '1';
+    } else {
+      this.stopMotion();
+      this.visual = target;
+      this.draw();
     }
   }
 
@@ -277,12 +412,13 @@ export class ScorePlot {
       handle.addEventListener('pointermove', event => {
         if (this.drag?.id !== event.pointerId) return;
         const x = this.scoreT(event.clientX);
+        const pos = c => this.cutAtT(c);
         let l = this.cuts[j - 1] + 1, r = this.cuts[j + 1] - 1;
         while (l < r) {
           const m = (l+r) >>> 1;
-          if (this.gaps[m] < x) l = m+1; else r = m;
+          if (pos(m) < x) l = m+1; else r = m;
         }
-        if (l > this.cuts[j - 1] + 1 && Math.abs(this.gaps[l-1]-x) < Math.abs(this.gaps[l]-x)) l--;
+        if (l > this.cuts[j - 1] + 1 && Math.abs(pos(l-1)-x) < Math.abs(pos(l)-x)) l--;
         this.move(j, l);
       });
       handle.addEventListener('pointerup', event => {
@@ -542,14 +678,22 @@ export class ScorePlot {
       ctx.setLineDash([]);
     }
     ctx.fillStyle = theme.axis; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
-    const format = n => Number(n.toPrecision(4)).toLocaleString(undefined,{maximumSignificantDigits:4});
-    if (this.lo === this.hi) ctx.fillText(format(this.lo),x(.5),bottom+16);
-    else {
-      const ticks = Math.max(2, Math.min(maxLabels, Math.floor(plotWidth/67)));
-      for(let i=0;i<=ticks;i++) {
-        const t = i/ticks;
-        ctx.fillText(format(this.lo*(1-t)+this.hi*t),x(t),bottom+16);
-      }
+    const tickTarget = Math.max(2, Math.min(maxLabels, Math.floor(plotWidth / 67) || 2));
+    const ticks = niceAxisTicks(this.lo, this.hi, tickTarget, maxLabels);
+    const span = this.hi - this.lo;
+    for (const tick of ticks) {
+      const t = span === 0 ? 0.5 : (tick.value - this.lo) / span;
+      ctx.fillText(tick.label, x(t), bottom + 16);
+    }
+    if (recordHits) {
+      this.host.dataset.axisTicks = ticks.map(tick => tick.label).join('|');
+      this.host.dataset.axisTickValues = ticks.map(tick => String(tick.value)).join(',');
+      this.host.dataset.barCount = String(this.frequency.length);
+      this.host.dataset.cutT = vis?.cutT ? vis.cutT.join(',') : '';
+      this.host.dataset.gapT = this.cuts && this.gaps
+        ? this.cuts.map((cut, i, arr) => i === 0 ? 0 : i === arr.length - 1 ? 1 : this.gaps[cut]).join(',')
+        : '';
+      this.host.dataset.referenceT = vis?.referenceT ? vis.referenceT.join(',') : '';
     }
     ctx.fillText('Score',x(.5),bottom+34);
   }

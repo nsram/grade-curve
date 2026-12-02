@@ -164,6 +164,9 @@ select { color: var(--ink); padding: 6px 8px; border: 1px solid var(--input-bord
 .heading-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; flex: none; }
 .heading-row .sort { flex: none; margin-left: auto; }
 .heading-actions .sort { margin-left: 0; }
+.bar-width { display: inline-flex; align-items: center; gap: 5px; flex: none; margin: 0; color: var(--muted); font-size: .72rem; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; line-height: 1; min-height: 24px; }
+.bar-width-label { line-height: 1; }
+.bar-width select { padding: 2px 6px; font-size: .72rem; font-weight: 650; max-width: 5.8rem; min-height: 24px; line-height: 1.2; color: var(--ink); }
 .palette-picker { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; }
 .palette-row { display: flex; align-items: center; gap: 8px; }
 .palette-picker button { width: 11px; height: 11px; padding: 0; border-radius: 50%; border: 1px solid var(--swatch-border); cursor: pointer; background: #5D90A2; }
@@ -252,6 +255,14 @@ main { padding-bottom: 22px; }
 }
 @media (max-width: 960px) { .frame { width: calc(100% - 34px); } }
 @media (max-width: 520px) { .frame { width: calc(100% - 24px); } .data { margin-top: 12px; padding: 7px 8px; } .brand { gap: 8px; font-size: 1rem; } .nav-end .privacy { display: none; } .privacy-page { display: flex; } .appearance { height: 28px; padding: 0 8px 0 6px; font-size: .75rem; gap: 4px; } .appearance svg { width: 14px; height: 14px; } .nav-end { gap: 6px; } .chart-card { padding: 13px 10px; } .plot { height: 235px; } .metrics div { padding: 10px 7px; } .policy { padding-inline: 10px; } .heading-actions { gap: 6px; } .palette-picker { gap: 2px; } .palette-row { gap: 6px; } .palette-picker button { width: 10px; height: 10px; } }
+@media (max-width: 520px) {
+  .chart-card .heading-row { flex-wrap: wrap; }
+  .chart-card .heading-actions { display: contents; }
+  .chart-card .palette-picker { margin-left: auto; }
+  .chart-card .bar-width { flex: 1 0 100%; order: 5; justify-content: flex-end; margin-top: 2px; min-height: 28px; }
+  .bar-width select { min-height: 28px; }
+}
+
 
 .grade-fit { padding: 16px 20px; }
 .fit-overview,.compare-picks { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }

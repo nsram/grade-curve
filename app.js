@@ -48,6 +48,9 @@ const highFirst = {
 };
 const colorSchemeStart = PALETTE_IDS.includes(preferences.palette) ? preferences.palette : DEFAULT_PALETTE;
 let colorScheme = colorSchemeStart;
+const BAR_WIDTH_IDS = ['auto', '1', '2', '5', '10'];
+const barWidthStart = BAR_WIDTH_IDS.includes(String(preferences.barWidth)) ? String(preferences.barWidth) : 'auto';
+let barWidth = barWidthStart;
 let classSize = 0;
 let savedPresets = [];
 try { savedPresets = parseSavedPresets(JSON.parse(localStorage.getItem(presetStorageKey) || '[]')); } catch { savedPresets = []; }
@@ -122,6 +125,7 @@ function save() {
       resultsHighFirst: highFirst.results,
       policyHighFirst: highFirst.policy,
       palette: colorScheme,
+      barWidth,
     }));
   } catch {}
 }
@@ -777,6 +781,8 @@ const plot = new ScorePlot($('plot'), $('hist'), $('handles'), $('cut-summary'),
 });
 plot.onMove = (cuts, labels, data) => paintGradeNames(cuts, labels, data);
 plot.scheme = colorScheme;
+plot.barWidth = barWidth;
+if ($('bar-width')) $('bar-width').value = barWidth;
 
 const localeDecimal = (() => {
   try { return new Intl.NumberFormat().formatToParts(1.1).find(p => p.type === 'decimal')?.value || '.'; } catch { return '.'; }
@@ -1044,6 +1050,13 @@ $('apply').addEventListener('click', () => {
 $('reset-cuts').addEventListener('click', () => {++inspection; manualFit = null; update();});
 $('show-reference').checked = preferences.show !== false;
 $('show-reference').addEventListener('change', () => { save(); update(); });
+$('bar-width').addEventListener('change', () => {
+  const next = BAR_WIDTH_IDS.includes($('bar-width').value) ? $('bar-width').value : 'auto';
+  barWidth = next;
+  $('bar-width').value = next;
+  save();
+  plot.setBarWidth(next);
+});
 $('use-limits').checked = useLimits;
 $('use-limits').setAttribute('aria-checked', String(useLimits));
 $('use-limits').addEventListener('change', () => {
