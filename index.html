@@ -40,7 +40,7 @@
     <p class="privacy-page"><span class="dot" aria-hidden="true"></span>Scores never leave this browser</p>
     <h1 class="visually-hidden">Design a grade curve</h1>
     <section class="data card" aria-label="Score data">
-      <div class="data-identity"><span class="file-icon" aria-hidden="true">▤</span><div><strong id="dataset">Loading…</strong><small id="dataset-meta"></small><small id="column-use" hidden></small></div></div>
+      <div class="data-identity"><span class="file-icon" aria-hidden="true">▤</span><div><strong id="dataset">Loading…</strong><small id="dataset-meta"></small><small id="column-use" hidden></small><label class="use-limits"><input type="checkbox" id="use-limits" role="switch" checked><span class="switch-ui" aria-hidden="true"></span><span class="use-limits-text">Use limits</span></label></div></div>
       <div class="toolbar">
         <label id="sheet-wrap" hidden>Sheet <select id="sheet"></select></label>
         <label id="column-wrap" hidden>Score <select id="column"></select></label>
@@ -67,7 +67,7 @@
               </div>
               <div class="how-body" id="how-body">
                 <h3>What it does</h3>
-                <p>Grade Curve finds natural grade cutoffs that keep similar scores together, within the min and max student limits you set. Drag a boundary to adjust.</p>
+                <p>Grade Curve finds natural grade cutoffs that keep similar scores together, within the min and max student limits you set. Drag a boundary to adjust. Turn off Use limits to fit without those constraints.</p>
                 <h3>What to upload</h3>
                 <p>A CSV or Excel (.xlsx) file with a column of scores (numbers). A name or ID column is optional. A header row is optional: if the first row isn’t numbers, it is treated as a header.</p>
                 <table>
@@ -95,15 +95,14 @@
               <div class="heading-actions">
                 <div class="palette-picker" id="palette-picker" role="radiogroup" aria-label="Grade color palette">
                   <div class="palette-row" role="group" aria-label="Single color">
+                    <button type="button" role="radio" data-palette="blue" aria-label="Blue shades" title="Blue shades" aria-checked="false"></button>
                     <button type="button" role="radio" data-palette="teal" aria-label="Teal shades" title="Teal shades" aria-checked="true"></button>
                     <button type="button" role="radio" data-palette="gray" aria-label="Gray" title="Gray" aria-checked="false"></button>
-                    <button type="button" role="radio" data-palette="indigo" aria-label="Indigo shades" title="Indigo shades" aria-checked="false"></button>
-                    <button type="button" role="radio" data-palette="sage" aria-label="Sage shades" title="Sage shades" aria-checked="false"></button>
-                    <button type="button" role="radio" data-palette="sand" aria-label="Sand shades" title="Sand shades" aria-checked="false"></button>
                   </div>
                   <div class="palette-row" role="group" aria-label="Multi color">
-                    <button type="button" role="radio" data-palette="grade" aria-label="Grade colors" title="Grade colors" aria-checked="false"></button>
                     <button type="button" role="radio" data-palette="viridis" aria-label="Viridis (colorblind-friendly)" title="Viridis (colorblind-friendly)" aria-checked="false"></button>
+                    <button type="button" role="radio" data-palette="tableau" aria-label="Tableau 10" title="Tableau 10" aria-checked="false"></button>
+                    <button type="button" role="radio" data-palette="rdbu" aria-label="Blue to Red" title="Blue to Red" aria-checked="false"></button>
                   </div>
                 </div>
                 <div class="sort" role="group" aria-label="Histogram order">
@@ -146,6 +145,7 @@
           <label>Grades <input id="k" type="number" min="1" max="15" step="1" value="5"></label>
           <label><span class="visually-hidden">Units</span><select id="units" aria-label="Units" title="Each grade needs at least one student."><option value="count" selected>Count</option><option value="percent">Percent</option></select></label>
           <button type="button" id="add-grade" class="text-button">Add grade</button>
+          <span id="limits-off-hint" class="limits-off-hint" hidden>Limits off</span>
           <button id="clear-limits" type="button" class="text-button" aria-label="Clear limits" title="Clear limits" disabled>Clear</button>
           <button id="apply" type="button" class="button small" hidden>Apply limits</button>
         </div>

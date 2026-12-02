@@ -26,6 +26,8 @@ let rows = hasSavedRows ? preferences.rows : defaults.map(r => ({...r}));
 let units = preferences.units === 'percent' || preferences.units === 'count'
   ? preferences.units
   : (hasSavedRows ? 'percent' : 'count');
+// First-time visitors (and older saved prefs with no flag) keep limits on.
+let useLimits = preferences.useLimits !== false;
 const fallbackHighFirst = preferences.highFirst !== false;
 const readOrder = key => typeof preferences[key] === 'boolean' ? preferences[key] : fallbackHighFirst;
 const highFirst = {
@@ -102,6 +104,7 @@ function save() {
   try {
     localStorage.setItem(storageKey, JSON.stringify({
       units, rows, show: $('show-reference').checked,
+      useLimits,
       highFirst: highFirst.policy,
       chartHighFirst: highFirst.chart,
       resultsHighFirst: highFirst.results,
@@ -250,6 +253,7 @@ function limitInputs() {
     actions.append(remove);
     return tr;
   }));
+  syncLimitsMode();
 }
 function parsePolicy() {
   if (!dataset) throw new Error('Load scores first.');
@@ -288,6 +292,25 @@ function parsePolicy() {
   return {lower, upper, note};
 }
 
+function solverLimits() {
+  const k = rows.length;
+  if (!useLimits) return {lower: Array(k).fill(1), upper: Array(k).fill(dataset.n), note: ''};
+  return parsePolicy();
+}
+function syncLimitsMode() {
+  const off = !useLimits;
+  const policy = document.querySelector('.policy');
+  if (policy) policy.classList.toggle('is-off', off);
+  const box = $('use-limits');
+  if (box) {
+    box.checked = useLimits;
+    box.setAttribute('aria-checked', String(useLimits));
+  }
+  const hint = $('limits-off-hint');
+  if (hint) hint.hidden = !off;
+  for (const el of document.querySelectorAll('#grade-rows input[type=number]')) el.disabled = off;
+  if ($('units')) $('units').disabled = off;
+}
 async function solve() {
   const version = generation;
   const revision = ++edit;
@@ -296,8 +319,8 @@ async function solve() {
   fitTimer = 0;
   solution = manualFit = proposed = activeLimits = null;
   try {
-    const limits = parsePolicy();
-    activeLimits = limits;
+    const limits = solverLimits();
+    activeLimits = useLimits ? limits : null;
     busy = true;
     setFitStatus('busy');
     alert();
@@ -306,8 +329,9 @@ async function solve() {
     if (version !== generation || revision !== edit) return;
     solution = result;
     busy = false;
-    setFitStatus(result.status !== 'feasible' ? 'proposed' : 'ready');
-    if (result.status !== 'feasible') {
+    const blocked = useLimits && result.status !== 'feasible';
+    setFitStatus(blocked ? 'proposed' : 'ready');
+    if (blocked) {
       proposed = rows.map((row, j) => ({
         label: row.label, min: String(Math.min(limits.lower[j], result.fit.bins[j].count)),
         max: String(Math.max(limits.upper[j], result.fit.bins[j].count))
@@ -500,13 +524,14 @@ function update() {
   const outside = (j, n) => activeLimits && (n < activeLimits.lower[j] || n > activeLimits.upper[j]);
   renderResults(fit);
   const outsideManual = manualFit && manualFit.bins.some((bin, j) => outside(j, bin.count));
-  $('apply').hidden = !proposed;
+  $('apply').hidden = !proposed || !useLimits;
   const canExport = !!(fit && !proposed && !outsideManual && !busy && document.body.dataset.fit !== 'pending');
   $('export').disabled = !canExport;
   $('share').disabled = !canExport;
 
   $('reset-cuts').hidden = !cutsAwayFromOptimum();
-  $('clear-limits').disabled = !dataset || busy;
+  $('clear-limits').disabled = !dataset || busy || !useLimits;
+  syncLimitsMode();
   [...$('grade-rows').rows].forEach(tr => {
     const j = Number(tr.dataset.index);
     const bin = fit?.bins[j];
@@ -750,6 +775,17 @@ $('apply').addEventListener('click', () => {
 $('reset-cuts').addEventListener('click', () => {++inspection; manualFit = null; update();});
 $('show-reference').checked = preferences.show !== false;
 $('show-reference').addEventListener('change', () => { save(); update(); });
+$('use-limits').checked = useLimits;
+$('use-limits').setAttribute('aria-checked', String(useLimits));
+$('use-limits').addEventListener('change', () => {
+  useLimits = $('use-limits').checked;
+  proposed = null;
+  alert();
+  save();
+  limitInputs();
+  if (dataset) changed({immediate: true});
+  else update();
+});
 function syncOrderButtons() {
   for (const box of ['chart', 'results', 'policy']) {
     $('sort-' + box + '-high').setAttribute('aria-pressed', String(highFirst[box]));
@@ -887,7 +923,8 @@ function shareModel() {
     dataset: {values: dataset.values, counts: dataset.counts, n: dataset.n, d: dataset.d},
     scheme: colorScheme,
     highFirst: highFirst.chart,
-    varianceText: $('variance').textContent.trim()
+    varianceText: $('variance').textContent.trim(),
+    useLimits
   };
 }
 async function makeShareCard() {

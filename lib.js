@@ -634,31 +634,35 @@ export function exampleGradebook() {
 
 // ---------------------------------------------------------------------------------------------
 // Grade colors. The default is a single muted slate-teal (from the #15313A header), interpolated
-// as shades: top grade darkest, bottom grade lightest. Other single-hue palettes: Gray, Indigo,
-// Sage, and Sand. Multi-color ramps: green→red Grade colors, and a muted viridis-like ramp
-// (top darkest, colorblind-friendly). Index 0 is the lowest grade.
+// as shades: top grade darkest, bottom grade lightest. Single-hue palettes: Blue (Tableau/matplotlib
+// #1F77B4 family), Teal, and Gray. Multi-color: a muted viridis-like ramp, Tableau 10 categorical,
+// and a ColorBrewer RdBu diverging ramp (high grades blue, low grades red). Index 0 is the lowest grade.
 // ---------------------------------------------------------------------------------------------
 
 export const DEFAULT_PALETTE = 'teal';
-export const GRADE_SPECTRUM = ['#1F8A5B', '#1A7A8A', '#C49A1A', '#D1651A', '#C03C35'];
 // Muted viridis-like stops, top/darkest first. Gold is muted so bars stay calm and inks stay AA.
 export const VIRIDIS_SPECTRUM = ['#3C2C5C', '#3A5B86', '#2D847C', '#6A9A4E', '#C2B05A'];
+// Tableau 10 (high grade first). Yellow, pink, and gray are slightly deepened so bars stay visible.
+export const TABLEAU_SPECTRUM = ['#4E79A7', '#F28E2B', '#E15759', '#76B7B2', '#59A14F', '#C7A014', '#B07AA1', '#D97B88', '#9C755F', '#7A7674'];
+// ColorBrewer RdBu, high-first (blue → red) so low grades are red and high grades are blue.
+// The mid stop is muted gray, not white, so bars stay visible on paper.
+export const RDBU_SPECTRUM = ['#2166AC', '#67A9CF', '#9AA7B0', '#EF8A62', '#B2182B'];
 // Dark-mode surfaces and slightly lifted ramps so bars stay visible on charcoal paper.
 export const DARK_SURFACE = '#1A252B';
-export const GRADE_SPECTRUM_DARK = ['#3CB87A', '#3A9EAE', '#D4B44A', '#E0853A', '#D45A54'];
 export const VIRIDIS_SPECTRUM_DARK = ['#6B5B94', '#5A7AAD', '#3DA89E', '#86B862', '#D4C56A'];
+export const TABLEAU_SPECTRUM_DARK = ['#7A9BC4', '#F5A652', '#EC7A7A', '#8EC9C4', '#74B86A', '#D4B44A', '#C496B8', '#E598A2', '#B89580', '#A09C9A'];
+export const RDBU_SPECTRUM_DARK = ['#5B9AD4', '#7FBDE0', '#B0B8C0', '#F4A080', '#E05660'];
 export const PALETTES = {
-  teal:    {id: 'teal',    name: 'Teal shades',   kind: 'shade', hue: 196, sat: [0.32, 0.22], light: [0.32, 0.68], darkLight: [0.50, 0.80]},
-  gray:    {id: 'gray',    name: 'Gray',          kind: 'shade', hue: 210, sat: [0.04, 0.03], light: [0.34, 0.72], darkLight: [0.52, 0.82]},
-  indigo:  {id: 'indigo',  name: 'Indigo shades', kind: 'shade', hue: 246, sat: [0.28, 0.20], light: [0.36, 0.70], darkLight: [0.52, 0.80]},
-  sage:    {id: 'sage',    name: 'Sage shades',   kind: 'shade', hue: 145, sat: [0.28, 0.20], light: [0.34, 0.68], darkLight: [0.50, 0.80]},
-  sand:    {id: 'sand',    name: 'Sand shades',   kind: 'shade', hue: 32,  sat: [0.28, 0.18], light: [0.40, 0.70], darkLight: [0.54, 0.82]},
-  grade:   {id: 'grade',   name: 'Grade colors',  kind: 'ramp',  stops: GRADE_SPECTRUM, darkStops: GRADE_SPECTRUM_DARK},
-  viridis: {id: 'viridis', name: 'Viridis',       kind: 'ramp',  stops: VIRIDIS_SPECTRUM, darkStops: VIRIDIS_SPECTRUM_DARK}
+  blue:    {id: 'blue',    name: 'Blue shades',  kind: 'shade', ordered: true, hue: 204.6, sat: [0.72, 0.55], light: [0.30, 0.62], darkLight: [0.48, 0.78]},
+  teal:    {id: 'teal',    name: 'Teal shades',  kind: 'shade', ordered: true, hue: 196, sat: [0.32, 0.22], light: [0.32, 0.68], darkLight: [0.50, 0.80]},
+  gray:    {id: 'gray',    name: 'Gray',         kind: 'shade', ordered: true, hue: 210, sat: [0.04, 0.03], light: [0.34, 0.72], darkLight: [0.52, 0.82]},
+  viridis: {id: 'viridis', name: 'Viridis',      kind: 'ramp',  ordered: true, stops: VIRIDIS_SPECTRUM, darkStops: VIRIDIS_SPECTRUM_DARK},
+  tableau: {id: 'tableau', name: 'Tableau 10',   kind: 'ramp',  stops: TABLEAU_SPECTRUM, darkStops: TABLEAU_SPECTRUM_DARK},
+  rdbu:    {id: 'rdbu',    name: 'Blue to Red',  kind: 'ramp',  stops: RDBU_SPECTRUM, darkStops: RDBU_SPECTRUM_DARK}
 };
 export const PALETTE_ROWS = {
-  single: ['teal', 'gray', 'indigo', 'sage', 'sand'],
-  multi: ['grade', 'viridis']
+  single: ['blue', 'teal', 'gray'],
+  multi: ['viridis', 'tableau', 'rdbu']
 };
 export const PALETTE_IDS = [...PALETTE_ROWS.single, ...PALETTE_ROWS.multi];
 

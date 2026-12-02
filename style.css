@@ -98,6 +98,23 @@ h1 { font: 400 clamp(2rem, 4vw, 3rem)/1.12 Georgia, "Iowan Old Style", "Times Ne
 .data strong { font-size: .86rem; overflow-wrap: anywhere; }
 .data small { color: var(--muted); font-size: .76rem; }
 #column-use:not([hidden])::before { content: "\00a0\00b7\00a0"; }
+.use-limits { display: inline-flex; align-items: center; gap: 6px; flex: none; margin: 0 0 0 auto; color: var(--muted); font-size: .76rem; font-weight: 650; letter-spacing: -.01em; cursor: pointer; white-space: nowrap; position: relative; user-select: none; line-height: 1; }
+.use-limits input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
+.use-limits .switch-ui { width: 28px; height: 16px; border-radius: 99px; background: var(--button-border); position: relative; flex: none; }
+.use-limits .switch-ui::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(25, 43, 53, .25); transition: left .15s ease; }
+.use-limits input:checked + .switch-ui { background: var(--accent); }
+.use-limits input:checked + .switch-ui::after { left: 14px; }
+.use-limits input:focus-visible + .switch-ui { outline: 3px solid var(--focus); outline-offset: 2px; }
+@media (max-width: 520px) {
+  .data-identity { position: relative; }
+  .use-limits-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+  .use-limits { position: absolute; right: 0; top: 2px; margin: 0; }
+  .use-limits::before { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+}
+.limits-off-hint { color: var(--muted); font-size: .78rem; font-weight: 650; }
+.policy.is-off input[type=number],
+.policy.is-off #units,
+.policy.is-off #k { opacity: .55; color: var(--muted); }
 .toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; flex: 0 1 auto; justify-content: flex-end; }
 .toolbar .button { flex: none; width: auto; padding: 5px 10px; min-height: 32px; font-size: .8rem; }
 .toolbar label:not(.button) { color: var(--muted); font-size: .78rem; }
@@ -146,13 +163,12 @@ select { color: var(--ink); padding: 6px 8px; border: 1px solid var(--input-bord
 .palette-picker { display: inline-flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 3px; }
 .palette-row { display: flex; align-items: center; gap: 8px; }
 .palette-picker button { width: 11px; height: 11px; padding: 0; border-radius: 50%; border: 1px solid var(--swatch-border); cursor: pointer; background: #5D90A2; }
+.palette-picker button[data-palette="blue"] { background: #2B83C0; }
 .palette-picker button[data-palette="teal"] { background: #5D90A2; }
 .palette-picker button[data-palette="gray"] { background: #83878B; }
-.palette-picker button[data-palette="indigo"] { background: #706AA4; }
-.palette-picker button[data-palette="sage"] { background: #64A07D; }
-.palette-picker button[data-palette="sand"] { background: #A78E72; }
-.palette-picker button[data-palette="grade"] { background: linear-gradient(135deg, #1F8A5B 0 33%, #C49A1A 33% 66%, #C03C35 66% 100%); }
 .palette-picker button[data-palette="viridis"] { background: linear-gradient(135deg, #3C2C5C 0 33%, #2D847C 33% 66%, #C2B05A 66% 100%); }
+.palette-picker button[data-palette="tableau"] { background: linear-gradient(135deg, #4E79A7 0 33%, #F28E2B 33% 66%, #59A14F 66% 100%); }
+.palette-picker button[data-palette="rdbu"] { background: linear-gradient(135deg, #2166AC 0 33%, #9AA7B0 33% 66%, #B2182B 66% 100%); }
 .palette-picker button[aria-checked="true"] { box-shadow: 0 0 0 2px var(--swatch-ring-inner), 0 0 0 3px var(--swatch-ring-outer); }
 .heading-sub { display: flex; justify-content: space-between; align-items: start; gap: 12px; width: 100%; }
 .heading-sub .chart-tools { margin-top: 0; }

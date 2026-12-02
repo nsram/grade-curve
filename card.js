@@ -3,8 +3,8 @@ import { gradePalette, DEFAULT_PALETTE, percentLabel, studentCount } from './lib
 export const CARD_WIDTH = 1200;
 export const CARD_HEIGHT = 630;
 export const CARD_SCALE = 2;
-// Public site address for the footer. Left empty while the live page is unlisted.
-export const CARD_SITE_URL = '';
+// Public site address for the footer.
+export const CARD_SITE_URL = 'https://nsram.github.io/grade-curve/';
 export const CARD_FILE_NAME = 'grade-curve.png';
 
 function roundedRect(ctx, x, y, w, h, r) {
@@ -66,6 +66,7 @@ export function cardCopy(model) {
   const parts = ['Grade Curve'];
   if (classSize) parts.push(classSize);
   if (variance && variance !== '—') parts.push(variance);
+  // When limits are off, do not claim a constrained fit.
   for (const row of gradeLines(model)) parts.push(row.line);
   parts.push(cardFooter());
   return parts.join('\n');
