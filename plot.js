@@ -17,7 +17,8 @@ function chartColors() {
     grid: cssVar('--chart-grid', '#dbe5e7'),
     gridStrong: cssVar('--chart-grid-strong', '#96aeb1'),
     axis: cssVar('--chart-axis', '#536973'),
-    ref: cssVar('--chart-ref', '#6750a1')
+    ref: cssVar('--chart-ref', '#6750a1'),
+    curve: cssVar('--chart-curve', '#3a5560')
   };
 }
 
@@ -100,6 +101,91 @@ export function niceAxisTicks(lo, hi, targetCount, maxCount = maxLabels) {
   return ticks;
 }
 
+
+
+export function weightedQuantile(values, weights, n, p) {
+  if (!values?.length || !(n > 0)) return NaN;
+  if (n <= 1 || values.length === 1) return values[0];
+  const h = p * (n - 1);
+  const lo = Math.floor(h);
+  const frac = h - lo;
+  let acc = 0, a, b;
+  for (let i = 0; i < values.length; i++) {
+    acc += weights[i];
+    if (a === undefined && acc > lo) a = values[i];
+    if (b === undefined && acc > lo + 1) { b = values[i]; break; }
+  }
+  if (a === undefined) a = values[values.length - 1];
+  if (b === undefined) b = a;
+  return a + frac * (b - a);
+}
+
+export function weightedMeanSdIqr(values, weights) {
+  let n = 0;
+  for (const w of weights || []) n += w;
+  if (!(n > 0) || !values?.length) return {n: 0, mean: NaN, sd: 0, iqr: 0};
+  let sum = 0;
+  for (let i = 0; i < values.length; i++) sum += (weights[i] || 0) * values[i];
+  const mean = sum / n;
+  let varSum = 0;
+  for (let i = 0; i < values.length; i++) {
+    const d = values[i] - mean;
+    varSum += (weights[i] || 0) * d * d;
+  }
+  const sd = n > 1 ? Math.sqrt(varSum / (n - 1)) : 0;
+  const iqr = n > 1
+    ? weightedQuantile(values, weights, n, 0.75) - weightedQuantile(values, weights, n, 0.25)
+    : 0;
+  return {n, mean, sd, iqr};
+}
+
+export function silvermanBandwidth(values, weights, range = 0) {
+  const {n, sd, iqr} = weightedMeanSdIqr(values, weights);
+  let scale = Math.min(sd, iqr / 1.34);
+  if (!(scale > 0)) scale = sd;
+  if (!(scale > 0)) scale = 0.1 * Math.abs(range);
+  if (!(scale > 0) || !(n > 0)) return 0;
+  return 0.9 * scale * n ** -0.2;
+}
+
+const INV_SQRT_2PI = 1 / Math.sqrt(2 * Math.PI);
+
+export function gaussianKdeDensity(x, values, weights, h, n) {
+  if (!(h > 0) || !(n > 0)) return 0;
+  const invH = 1 / h;
+  let s = 0;
+  const cutoff = 5 * h;
+  for (let i = 0; i < values.length; i++) {
+    const d = x - values[i];
+    if (Math.abs(d) > cutoff) continue;
+    const z = d * invH;
+    s += (weights[i] || 0) * Math.exp(-0.5 * z * z);
+  }
+  return (s * INV_SQRT_2PI * invH) / n;
+}
+
+export function histogramDensityCurve({values, counts, n, lo, hi, bars, samples = 200}) {
+  const weights = (values || []).map((_, j) => (counts?.[j + 1] ?? 0) - (counts?.[j] ?? 0));
+  const range = hi - lo;
+  const h = silvermanBandwidth(values, weights, range);
+  const binWidth = bars > 0 && range > 0 ? range / bars : 0;
+  if (!(h > 0) || !(binWidth > 0) || !(n > 0) || !values?.length) {
+    return {h, binWidth, xs: [], ys: [], peak: 0, n: n || 0};
+  }
+  const pad = 3 * h;
+  const start = lo - pad, end = hi + pad;
+  const count = Math.max(2, Math.round(samples) || 200);
+  const xs = [], ys = [];
+  let peak = 0;
+  for (let i = 0; i < count; i++) {
+    const x = start + (end - start) * (i / (count - 1));
+    const y = n * binWidth * gaussianKdeDensity(x, values, weights, h, n);
+    xs.push(x);
+    ys.push(y);
+    if (y > peak) peak = y;
+  }
+  return {h, binWidth, xs, ys, peak, n};
+}
 
 export const BAR_WIDTH_IDS = ['auto', '1', '2', '5', '10'];
 
@@ -197,6 +283,7 @@ export class ScorePlot {
       tip: options.tip, studentsAt: options.studentsAt || (() => [])});
     this.highFirst = false;
     this.barWidth = 'auto';
+    this.showCurve = true;
     this.scheme = DEFAULT_PALETTE;
     this.hits = [];
     this.openBar = null;
@@ -323,6 +410,14 @@ export class ScorePlot {
       this.frequency[bin] += counts[j+1] - counts[j];
       this.barValues[bin].push(j);
     }
+    this.densityCurve = histogramDensityCurve({values, counts, n, lo, hi, bars});
+  }
+
+  setShowCurve(on) {
+    const next = !!on;
+    this.showCurve = next;
+    this.host.dataset.showCurve = next ? '1' : '0';
+    this.draw();
   }
 
   setBarWidth(width) {
@@ -667,9 +762,11 @@ export class ScorePlot {
         }
       }
     }
-    const max = Math.max(...this.frequency);
-    const divisions = Math.min(4, max);
-    const step = Math.ceil(max/divisions);
+    const barMax = this.frequency.length ? Math.max(0, ...this.frequency) : 0;
+    const curvePeak = (this.showCurve && this.densityCurve?.peak) || 0;
+    const max = Math.max(barMax, curvePeak);
+    const divisions = Math.max(1, Math.min(4, Math.ceil(max) || 1));
+    const step = Math.ceil(max / divisions) || 1;
     const vertical = n => bottom - (bottom-TOP-25)*n/(step*divisions);
     ctx.font = '11px system-ui';
     for (let i=0; i<=divisions; i++) {
@@ -725,6 +822,28 @@ export class ScorePlot {
       this.host.dataset.barColors = JSON.stringify(barColors);
     }
 
+    if (this.showCurve && this.densityCurve?.xs.length) {
+      const {xs, ys} = this.densityCurve;
+      const span = this.hi - this.lo;
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(LEFT, TOP, plotWidth, bottom - TOP);
+      ctx.clip();
+      ctx.strokeStyle = theme.curve;
+      ctx.lineWidth = 1.25;
+      ctx.lineJoin = 'round';
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (let i = 0; i < xs.length; i++) {
+        const t = span === 0 ? 0.5 : (xs[i] - this.lo) / span;
+        const px = x(t), py = vertical(ys[i]);
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (vis?.showReference && vis.referenceT) {
       ctx.strokeStyle = theme.ref;
       ctx.lineWidth = 2;
@@ -752,6 +871,16 @@ export class ScorePlot {
         ? this.cuts.map((cut, i, arr) => i === 0 ? 0 : i === arr.length - 1 ? 1 : this.gaps[cut]).join(',')
         : '';
       this.host.dataset.referenceT = vis?.referenceT ? vis.referenceT.join(',') : '';
+      const curve = this.densityCurve;
+      const drawn = !!(this.showCurve && curve?.xs.length && curve.peak > 0);
+      this.host.dataset.showCurve = this.showCurve ? '1' : '0';
+      this.host.dataset.curveDrawn = drawn ? '1' : '0';
+      this.host.dataset.curveH = curve?.h ? String(curve.h) : '';
+      this.host.dataset.curvePeak = curve ? String(curve.peak) : '';
+      this.host.dataset.curveBinWidth = curve ? String(curve.binWidth) : '';
+      this.host.dataset.curveShape = drawn
+        ? curve.ys.map((y, i) => `${curve.xs[i].toPrecision(7)}:${(y / curve.binWidth).toPrecision(7)}`).join(' ')
+        : '';
     }
     ctx.fillText('Score',x(.5),bottom+34);
   }

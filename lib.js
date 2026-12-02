@@ -686,6 +686,90 @@ export function joinBarNames(names, limit = NEAR_POP_CAP) {
   return nearPopText(names, limit);
 }
 
+export const LECTURE_ROWS = [
+  ["Student", "Student ID", "Midterm", "Final Exam"],
+  ["Umar Brooks", "S1001", 64, 73],
+  ["Liam Silva", "S1002", 84, 74],
+  ["Ben Castillo", "S1003", 84, 72],
+  ["Chloe Rossi", "S1004", 63, 67],
+  ["Dev Hassan", "S1005", 45, 79],
+  ["Ben Silva", "S1006", 55, 50],
+  ["Hiro Brooks", "S1007", 64, 62],
+  ["Noah Evans", "S1008", 61, 62],
+  ["Rosa Varga", "S1009", 50, 60],
+  ["Umar Gupta", "S1010", 76, 84],
+  ["Chloe Silva", "S1011", 56, 79],
+  ["Vera Rossi", "S1012", 77, 69],
+  ["Sam Osei", "S1013", 57, 71],
+  ["Farid Wong", "S1014", 61, 74],
+  ["Jamal Quintero", "S1015", 69, 59],
+  ["Olu Jensen", "S1016", 55, 65],
+  ["Quinn Nakamura", "S1017", 64, 61],
+  ["Priya Nakamura", "S1018", 75, 78],
+  ["Yusuf Rossi", "S1019", 88, 71],
+  ["Kavya Kowalski", "S1020", 42, 51],
+  ["Sam Zhou", "S1021", 62, 45],
+  ["Isla Patel", "S1022", 42, 73],
+  ["Xena Wong", "S1023", 66, 59],
+  ["Vera Osei", "S1024", 61, 85],
+  ["Vera Lopez", "S1025", 65, 80],
+  ["Farid Tran", "S1026", 83, 68],
+  ["Yusuf Jensen", "S1027", 72, 69],
+  ["Mei Patel", "S1028", 75, 74],
+  ["Rosa Ito", "S1029", 81, 73],
+  ["Maren Solberg", "S1030", 87, 45],
+  ["Vera Mensah", "S1031", 57, 20],
+  ["Farid Evans", "S1032", 76, 63],
+  ["Priya Silva", "S1033", 69, 77],
+  ["Elena Nakamura", "S1034", 73, 77],
+  ["Kavya Evans", "S1035", 49, 60],
+  ["Tara Ueda", "S1036", 62, 47],
+  ["Yusuf Varga", "S1037", 66, 60],
+  ["Mei Mensah", "S1038", 72, 50],
+  ["Ben Gupta", "S1039", 84, 79],
+  ["Farid Dang", "S1040", 77, 69],
+  ["Aisha Silva", "S1041", 66, 69],
+  ["Liam Tran", "S1042", 72, 71],
+  ["Tara Mensah", "S1043", 96, 70],
+  ["Liam Okada", "S1044", 74, 75],
+  ["Priya Osei", "S1045", 63, 71],
+  ["Elena Dang", "S1046", 56, 67],
+  ["Priya Wong", "S1047", 68, 39],
+  ["Quinn Lopez", "S1048", 70, 68],
+  ["Aisha Yilmaz", "S1049", 79, 81],
+  ["Chloe Wong", "S1050", 30, 57],
+  ["Farid Lopez", "S1051", 78, 49],
+  ["Yusuf Quintero", "S1052", 70, 45],
+  ["Zoe Zhou", "S1053", 63, 75],
+  ["Zoe Hassan", "S1054", 95, 62],
+  ["Hiro Gupta", "S1055", 78, 41],
+  ["Aisha Anand", "S1056", 55, 63],
+  ["Grace Wong", "S1057", 72, 47],
+  ["Zoe Xu", "S1058", 58, 56],
+  ["Liam Castillo", "S1059", 100, 62],
+  ["Grace Kowalski", "S1060", 70, 76],
+  ["Tara Anand", "S1061", 74, 86],
+  ["Zoe Ueda", "S1062", 48, 68],
+  ["Mei Zhou", "S1063", 86, 77],
+  ["Farid Nakamura", "S1064", 66, 55],
+  ["Zoe Hart", "S1065", 71, 51],
+  ["Chloe Xu", "S1066", 57, 75],
+  ["Aisha Evans", "S1067", 92, 100],
+  ["Umar Evans", "S1068", 55, 55],
+  ["Priya Varga", "S1069", 54, 51],
+  ["Rosa Evans", "S1070", 76, 61],
+  ["Xena Ueda", "S1071", 93, 69],
+  ["Elena Voss", "S1072", 87, 81],
+  ["Grace Anand", "S1073", 77, 64],
+  ["Hiro Yilmaz", "S1074", 68, 78],
+  ["Niels Hargrave", "S1075", 59, 59],
+  ["Olu Varga", "S1076", 89, 75],
+  ["Noah Quintero", "S1077", 42, 48],
+  ["Quinn Anand", "S1078", 73, 72],
+  ["Tara Belin", "S1079", 85, 45],
+  ["Elena Patel", "S1080", 69, 56],
+];
+
 // Built-in Example class: 150 scores in a fixed order, with fictional names and IDs.
 // Score values and order stay exactly as originally generated so fits do not change.
 // Every first name and every last name is unique (short, diverse, made-up pairings).
@@ -733,18 +817,34 @@ export function exampleScores() {
 export function exampleStudents() {
   return exampleScores().map((_, i) => ({
     name: EXAMPLE_GIVEN[i] + ' ' + EXAMPLE_FAMILY[i],
-    id: String(1001 + i)
+    id: 'H' + (1001 + i)
   }));
 }
 
-export function exampleGradebook() {
-  const scores = exampleScores();
-  const people = exampleStudents();
-  return {
-    name: 'Example class',
-    rows: [['Name', 'Student ID', 'Score'], ...people.map((p, i) => [p.name, p.id, scores[i]])],
-    records: scores.map((score, i) => ({row: i + 2, score, who: people[i].name}))
-  };
+export const DEFAULT_EXAMPLE_ID = 'lecture';
+export const BUILTIN_EXAMPLES = [
+  {id: 'lecture', name: 'Psychology 101'},
+  {id: 'seminar', name: 'Honors seminar'},
+];
+
+export function exampleGradebook(id = DEFAULT_EXAMPLE_ID) {
+  if (id === 'seminar') {
+    const scores = exampleScores();
+    const people = exampleStudents();
+    return {
+      id: 'seminar',
+      name: 'Honors seminar',
+      rows: [['Name', 'Student ID', 'Score'], ...people.map((p, i) => [p.name, p.id, scores[i]])],
+      records: scores.map((score, i) => ({row: i + 2, score, who: people[i].name}))
+    };
+  }
+  const rows = LECTURE_ROWS.map(row => row.slice());
+  const records = [];
+  for (let i = 1; i < rows.length; i++) {
+    const score = Number(rows[i][3]);
+    if (Number.isFinite(score)) records.push({row: i + 1, score, who: String(rows[i][0])});
+  }
+  return {id: 'lecture', name: 'Psychology 101', rows, records};
 }
 
 

@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light dark">
   <title>Grade Curve</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23b9e8d8'/%3E%3Crect x='7' y='15' width='5' height='10' rx='1.5' fill='%23154139'/%3E%3Crect x='14' y='7' width='5' height='18' rx='1.5' fill='%23154139'/%3E%3Crect x='21' y='12' width='5' height='13' rx='1.5' fill='%23154139'/%3E%3C/svg%3E">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns='http%3A//www.w3.org/2000/svg'%20viewBox='0%200%2032%2032'%3E%3Crect%20width='32'%20height='32'%20rx='7'%20fill='%23b9e8d8'/%3E%3Crect%20x='7'%20y='15'%20width='5'%20height='10'%20rx='1.5'%20fill='%23154139'/%3E%3Crect%20x='14'%20y='7'%20width='5'%20height='18'%20rx='1.5'%20fill='%23154139'/%3E%3Crect%20x='21'%20y='12'%20width='5'%20height='13'%20rx='1.5'%20fill='%23154139'/%3E%3Cpath%20d='M3.5%2022C5.5%2019%207.33%2015.83%209.5%2013C11.67%2010.17%2014.17%205.47%2016.5%205C18.83%204.53%2021.45%207.67%2023.5%2010.2C25.55%2012.73%2027.03%2016.87%2028.8%2020.2'%20fill='none'%20stroke='%23fff'%20stroke-width='2.5'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3Cpath%20d='M3.5%2022C5.5%2019%207.33%2015.83%209.5%2013C11.67%2010.17%2014.17%205.47%2016.5%205C18.83%204.53%2021.45%207.67%2023.5%2010.2C25.55%2012.73%2027.03%2016.87%2028.8%2020.2'%20fill='none'%20stroke='%2307564b'%20stroke-width='1.6'%20stroke-linecap='round'%20stroke-linejoin='round'/%3E%3C/svg%3E">
   <script>
     (function () {
       var key = 'lex1dx-appearance-v1';
@@ -25,7 +25,7 @@
 <body>
   <header class="site-header">
     <div class="frame nav">
-      <div class="brand"><span class="brand-icon" aria-hidden="true"><i></i><i></i><i></i></span><span class="brand-text">Grade Curve <span id="header-version" class="brand-version"></span></span></div>
+      <div class="brand"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 32 32" focusable="false"><rect width="32" height="32" rx="7" fill="var(--brand-icon-bg)"/><rect x="7" y="15" width="5" height="10" rx="1.5" fill="var(--brand-icon-ink)"/><rect x="14" y="7" width="5" height="18" rx="1.5" fill="var(--brand-icon-ink)"/><rect x="21" y="12" width="5" height="13" rx="1.5" fill="var(--brand-icon-ink)"/><path d="M3.5 22C5.5 19 7.33 15.83 9.5 13C11.67 10.17 14.17 5.47 16.5 5C18.83 4.53 21.45 7.67 23.5 10.2C25.55 12.73 27.03 16.87 28.8 20.2" fill="none" stroke="var(--brand-icon-halo)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 22C5.5 19 7.33 15.83 9.5 13C11.67 10.17 14.17 5.47 16.5 5C18.83 4.53 21.45 7.67 23.5 10.2C25.55 12.73 27.03 16.87 28.8 20.2" fill="none" stroke="var(--brand-icon-curve)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="brand-text">Grade Curve <span id="header-version" class="brand-version"></span></span></div>
       <div class="nav-end">
         <span class="privacy"><span class="dot"></span>Scores never leave this browser</span>
         <button type="button" id="appearance" class="appearance" data-mode="light" aria-label="Switch to dark mode" title="Switch to dark mode">
@@ -40,15 +40,19 @@
     <p class="privacy-page"><span class="dot" aria-hidden="true"></span>Scores never leave this browser</p>
     <h1 class="visually-hidden">Design a grade curve</h1>
     <section class="data card" aria-label="Score data">
-      <div class="data-identity"><span class="file-icon" aria-hidden="true">▤</span><div><strong id="dataset">Loading…</strong><small id="dataset-meta"></small><small id="column-use" hidden></small></div></div>
+      <div class="data-start">
+        <div class="example-wrap" id="example-wrap">
+          <button type="button" id="demo" class="button small" aria-expanded="false" aria-haspopup="menu" aria-controls="example-menu">Example <span class="example-caret" aria-hidden="true">▾</span></button>
+          <div id="example-menu" class="example-menu" role="menu" hidden>
+            <button type="button" role="menuitem" data-example="lecture">Psychology 101</button>
+            <button type="button" role="menuitem" data-example="seminar">Honors seminar</button>
+          </div>
+        </div>
+        <div class="data-identity"><span class="file-icon" aria-hidden="true">▤</span><div><strong id="dataset">Loading…</strong><small id="dataset-meta"></small><small id="column-use" hidden></small><label id="header-wrap" class="check" hidden><input id="header" type="checkbox" checked> Header</label><label id="fraction-wrap" class="check" hidden><input id="fraction" type="checkbox"> Treat 0–1 as %</label><label id="sheet-wrap" hidden>Sheet <select id="sheet"></select></label><label id="column-wrap" hidden>Score <select id="column"></select></label></div></div>
+      </div>
       <div class="toolbar">
-        <label id="sheet-wrap" hidden>Sheet <select id="sheet"></select></label>
-        <label id="column-wrap" hidden>Score <select id="column"></select></label>
-        <label id="header-wrap" class="check" hidden><input id="header" type="checkbox" checked> Header</label>
-        <label id="fraction-wrap" class="check" hidden><input id="fraction" type="checkbox"> Treat 0–1 as %</label>
-        <button id="demo" class="button">Example</button>
         <label class="button upload">Upload<input id="file" type="file" accept=".csv,.xlsx"></label>
-        <button id="export" class="button primary" disabled>Download</button>
+        <button id="export" class="button accent" disabled><svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false"><path d="M8 2v8M5 7.5 8 11l3-3.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path d="M3.5 13.5h9" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>Download</button>
         <div class="share-wrap">
           <button id="share" class="button" disabled>Share</button>
           <div id="share-menu" class="share-menu" hidden>
@@ -69,9 +73,11 @@
                 <h3>What it does</h3>
                 <p>Grade Curve finds natural grade cutoffs that keep similar scores together, within the min and max student limits you set. Drag a boundary to adjust. Cut lines sit at a bar's edge unless a cut splits the scores in that bar. Turn off Limits to fit without those constraints. High and Low change whether the highest grade appears first. Bar width (Auto, or 1–10% of the score range) only changes how the histogram looks, not the grades.</p>
                 <p>Fit: how much of the score differences your grades capture (100% = every grade holds identical scores).</p>
+                <p>The smooth curve adds a small bell curve around every score (width set by Silverman's rule) and sums them; it shows the overall shape and doesn't change with bar width.</p>
                 <p>Each grade lists its students by full name, highest score first. A name or ID column is optional; without one, that list is hidden.</p>
                 <h3>What to upload</h3>
                 <p>A CSV or Excel (.xlsx) file with a column of scores (numbers). A name or ID column is optional. A header row is optional: if the first row isn’t numbers, it is treated as a header.</p>
+                <p>The Example menu offers two sample classes, Psychology 101 and Honors seminar, so you can try the tool without a file.</p>
                 <table>
                   <thead><tr><th>Name</th><th>Score</th></tr></thead>
                   <tbody><tr><td>Ana</td><td>91</td></tr><tr><td>Ben</td><td>84</td></tr></tbody>
@@ -130,7 +136,7 @@
               </div>
             </div>
           </div>
-          <div class="chart-legend"><span><i class="key solid"></i>Your cuts</span><label><input id="show-reference" type="checkbox" checked> <i class="key dashed"></i> Best fit (no limits)</label></div>
+          <div class="chart-legend"><span><i class="key solid"></i>Your cuts</span><label><input id="show-reference" type="checkbox" checked> <i class="key dashed"></i> Best fit (no limits)</label><label><input id="show-curve" type="checkbox" checked> <i class="key curve" aria-hidden="true"><svg viewBox="0 0 16 8" width="16" height="8" focusable="false"><path d="M1 7C4 7 5 1.5 8 1.5S12 7 15 7" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/></svg></i> Smooth curve</label></div>
           <div class="plot" id="plot">
             <canvas id="hist" aria-label="Histogram of scores" role="img"></canvas>
             <div id="handles"></div>

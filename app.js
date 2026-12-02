@@ -5,7 +5,7 @@ import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, choos
   percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, PRESETS, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
   rosterFullName, rosterByGrade, nearPopText,
   varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
-  findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, gradePalette,
+  findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, DEFAULT_EXAMPLE_ID, gradePalette,
   studentCount, DEFAULT_PALETTE, PALETTE_IDS, PALETTE_ROWS, paletteAppearance, MOTION_MS, motionEase, allowMotion } from './lib.js';
 
 const $ = id => document.getElementById(id);
@@ -126,6 +126,7 @@ function save() {
       policyHighFirst: highFirst.policy,
       palette: colorScheme,
       barWidth,
+      showCurve: $('show-curve').checked,
     }));
   } catch {}
 }
@@ -782,7 +783,9 @@ const plot = new ScorePlot($('plot'), $('hist'), $('handles'), $('cut-summary'),
 plot.onMove = (cuts, labels, data) => paintGradeNames(cuts, labels, data);
 plot.scheme = colorScheme;
 plot.barWidth = barWidth;
+plot.showCurve = preferences.showCurve !== false;
 if ($('bar-width')) $('bar-width').value = barWidth;
+if ($('show-curve')) $('show-curve').checked = plot.showCurve;
 
 const localeDecimal = (() => {
   try { return new Intl.NumberFormat().formatToParts(1.1).find(p => p.type === 'decimal')?.value || '.'; } catch { return '.'; }
@@ -947,19 +950,38 @@ function loadSheet() {
   showFileOptions();
   loadColumn();
 }
-function demo() {
+let currentExampleId = DEFAULT_EXAMPLE_ID;
+
+function hideExampleMenu() {
+  const menu = $('example-menu');
+  const btn = $('demo');
+  if (menu) menu.hidden = true;
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+function showExampleMenu() {
+  const menu = $('example-menu');
+  const btn = $('demo');
+  if (!menu || !btn) return;
+  for (const item of menu.querySelectorAll('[data-example]')) {
+    item.setAttribute('aria-current', item.dataset.example === currentExampleId ? 'true' : 'false');
+  }
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+}
+function loadExample(id = DEFAULT_EXAMPLE_ID, {freshPolicy = true} = {}) {
+  hideExampleMenu();
+  currentExampleId = id;
+  if (freshPolicy) freshPolicyOnLoad = true;
   ++generation;
   workbook = null;
-  $('sheet-wrap').hidden = $('column-wrap').hidden = $('header-wrap').hidden = $('fraction-wrap').hidden = true;
   $('fraction').checked = false;
+  $('fraction-wrap').hidden = true;
   $('header').checked = true;
   $('file').value = '';
-  const example = exampleGradebook();
+  const example = exampleGradebook(id);
   fileData = {name: example.name, rows: example.rows};
-  const scoreCol = example.rows[0].indexOf('Score');
-  const people = pickPersonColumns(example.rows, true, scoreCol);
-  updateColumnUse(scoreCol, people);
-  void prepareData(example.records, example.name);
+  showFileOptions();
+  loadColumn();
 }
 async function readFile(file) {
   if (!file) return;
@@ -1037,7 +1059,25 @@ $('column').addEventListener('change', () => { if (fileData) { fileData.hint = '
 $('fraction').addEventListener('change', () => { if (fileData) loadColumn(); });
 $('header').addEventListener('change', () => { if (fileData) { showFileOptions(); loadColumn(); } });
 $('sheet').addEventListener('change', () => { if (workbook) loadSheet(); });
-$('demo').addEventListener('click', demo);
+$('demo').addEventListener('click', event => {
+  event.stopPropagation();
+  if ($('example-menu').hidden) showExampleMenu();
+  else hideExampleMenu();
+});
+$('example-menu').addEventListener('click', event => {
+  const item = event.target.closest('[data-example]');
+  if (!item) return;
+  event.stopPropagation();
+  loadExample(item.dataset.example);
+});
+document.addEventListener('click', event => {
+  if ($('example-menu').hidden || event.target.closest('#example-wrap')) return;
+  hideExampleMenu();
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') hideExampleMenu();
+});
+
 $('policy-form').noValidate = true;
 $('policy-form').addEventListener('submit', event => {event.preventDefault(); if (dataset) scheduleFit(0); });
 $('apply').addEventListener('click', () => {
@@ -1050,6 +1090,11 @@ $('apply').addEventListener('click', () => {
 $('reset-cuts').addEventListener('click', () => {++inspection; manualFit = null; update();});
 $('show-reference').checked = preferences.show !== false;
 $('show-reference').addEventListener('change', () => { save(); update(); });
+$('show-curve').checked = preferences.showCurve !== false;
+$('show-curve').addEventListener('change', () => {
+  save();
+  plot.setShowCurve($('show-curve').checked);
+});
 $('bar-width').addEventListener('change', () => {
   const next = BAR_WIDTH_IDS.includes($('bar-width').value) ? $('bar-width').value : 'auto';
   barWidth = next;
@@ -1380,5 +1425,5 @@ try {
 } catch {}
 
 limitInputs();
-demo();
+loadExample(DEFAULT_EXAMPLE_ID, {freshPolicy: false});
 
