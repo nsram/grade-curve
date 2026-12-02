@@ -604,27 +604,53 @@ export function labelLastNames(parts) {
   return labels;
 }
 
-// For every boundary (cuts has the two ends plus one entry per boundary), the students with the highest
-// score in the lower grade and the lowest score in the upper grade. studentsAt(score) returns the
-// accepted records {row, score, who?} with exactly that score.
-export function nearCuts({values, cuts, labels, studentsAt, namesFor, limit = Infinity}) {
-  if (!cuts) return [];
-  const side = score => {
-    const list = studentsAt(score);
-    const raw = list.map(r => namesFor ? namesFor(r) : r.who).filter(Boolean);
-    const cap = Number.isFinite(limit) ? limit : raw.length;
-    return {score, count: list.length, names: raw.slice(0, cap), more: Math.max(0, raw.length - cap), people: list};
-  };
-  const items = [];
-  for (let j = 1; j < cuts.length - 1; j++)
-    items.push({lower: labels[j - 1], upper: labels[j], below: side(values[cuts[j] - 1]), above: side(values[cuts[j]])});
-  return items;
+// Last whitespace token of a name ("Mei Tan" → "Tan"; "Khan, Aisha" → "Aisha").
+export function lastToken(text) {
+  const tokens = String(text || '').trim().split(/\s+/).filter(Boolean);
+  return tokens.length ? tokens[tokens.length - 1] : '';
 }
 
-export function nearText(side, format) {
-  const head = studentCount(side.count) + ' at ' + format(side.score);
-  if (!side.names.length) return head;
-  return head + ': ' + side.names.join('; ') + (side.more ? '; and ' + side.more + ' more' : '');
+export function sortByScoreHighToLow(records) {
+  return [...(records || [])].sort((a, b) => (b.score - a.score) || ((a.row || 0) - (b.row || 0)));
+}
+
+// Name shown in the by-grade list: last whitespace token, or the ID when there is no name.
+export function rosterDisplayName(record) {
+  const who = String(record?.who || '').trim();
+  if (who && !/^Row /.test(who)) {
+    if (/^ID /.test(who)) return who.slice(3).trim();
+    return lastToken(who);
+  }
+  const fallback = String(record?.nameFallback || '').trim();
+  if (/^ID /.test(fallback)) return fallback.slice(3).trim();
+  if (fallback && !/^Row /.test(fallback)) return lastToken(fallback);
+  return '';
+}
+
+// Group accepted records into grades. values are unique scores ascending; cuts[j] is the
+// start index in values of grade j (lowest grade first). People in each grade are high-to-low.
+export function rosterByGrade({values, cuts, labels, records, nameFor}) {
+  if (!cuts || !labels || !values || !labels.length) return [];
+  const indexOf = new Map();
+  values.forEach((v, i) => indexOf.set(v, i));
+  const groups = labels.map(label => ({label, names: [], people: []}));
+  for (const record of records || []) {
+    const idx = indexOf.has(record.score) ? indexOf.get(record.score)
+      : values.findIndex(v => v === record.score);
+    if (idx < 0) continue;
+    let g = -1;
+    for (let j = 0; j < labels.length; j++) {
+      if (idx >= cuts[j] && idx < cuts[j + 1]) { g = j; break; }
+    }
+    if (g < 0) continue;
+    groups[g].people.push(record);
+  }
+  const nameOf = nameFor || rosterDisplayName;
+  for (const group of groups) {
+    group.people = sortByScoreHighToLow(group.people);
+    group.names = group.people.map(nameOf).filter(Boolean);
+  }
+  return groups;
 }
 
 export const NEAR_POP_CAP = 25;
@@ -636,7 +662,7 @@ export function nearPopText(names, cap = NEAR_POP_CAP) {
 
 
 // Join student names for a histogram bar popup. Same cap and wording as the
-// near-cutoff popover. Middle dots, not commas, so "Last, First" names stay readable.
+// grade-list popover. Middle dots, not commas, so "Last, First" names stay readable.
 export function joinBarNames(names, limit = NEAR_POP_CAP) {
   return nearPopText(names, limit);
 }

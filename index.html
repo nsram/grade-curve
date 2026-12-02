@@ -69,7 +69,7 @@
                 <h3>What it does</h3>
                 <p>Grade Curve finds natural grade cutoffs that keep similar scores together, within the min and max student limits you set. Drag a boundary to adjust. Turn off Limits to fit without those constraints. High and Low change whether the highest grade appears first.</p>
                 <p>Fit: how much of the score differences your grades capture (100% = every grade holds identical scores).</p>
-                <p>Near each cut, students just below and above the boundary are listed by last name.</p>
+                <p>Each grade lists its students by last name, highest score first. A name or ID column is optional; without one, that list is hidden.</p>
                 <h3>What to upload</h3>
                 <p>A CSV or Excel (.xlsx) file with a column of scores (numbers). A name or ID column is optional. A header row is optional: if the first row isn’t numbers, it is treated as a header.</p>
                 <table>
@@ -79,7 +79,7 @@
                 <p>It prefers a column named Score, Total, Points, Percent, Mark, Final, Exam, or Midterm, and skips columns that look like IDs. If several columns could be scores, it tells you which one it used. Comma, semicolon, and tab files are accepted. Scores may use a decimal point or comma, a thousands separator, or a % sign. Excel percent cells such as 0.85 are read as 85. If scores look like fractions from 0 to 1, tick “Treat 0–1 as %.” Blank or non-numeric scores are left out and get no grade; other columns are kept as they are.</p>
                 <h3>Privacy</h3>
                 <p>Scores never leave this browser.</p>
-                <p class="how-about">About: Grade Curve began in 2001, when Sriram Natarajan taught psychology at the National University of Singapore and built a CGI web tool for setting grade cutoffs. This late-2026 version runs on <a href="https://zenodo.org/records/24543220" target="_blank" rel="noopener">LEX</a> and <a href="https://www.scala-js.org/" target="_blank" rel="noopener">Scala.js</a>, and was designed with <a href="https://grok.com/product/bot" target="_blank" rel="noopener">Grok Bot</a>.</p>
+                <p class="how-about">About: Grade Curve began in 2001, when Sriram Natarajan taught psychology at the National University of Singapore and built a CGI web tool for setting grade cutoffs. This late-2026 version runs on <a href="https://zenodo.org/records/24543220" target="_blank" rel="noopener">LEX</a> and <a href="https://www.scala-js.org/" target="_blank" rel="noopener">Scala.js</a>, and was designed with <a href="https://grok.com/product/bot" target="_blank" rel="noopener">Grok Bot</a>. <span id="help-version"></span></p>
               </div>
             </div>
           </div>
@@ -89,6 +89,7 @@
     </section>
     <div id="alert" class="alert" role="status" aria-live="polite" hidden></div>
     <div class="workspace">
+      <div class="main-col">
         <section class="card chart-card" aria-labelledby="distribution">
           <div class="card-heading">
             <div class="heading-row">
@@ -128,8 +129,22 @@
           </div>
           <div id="cut-summary" class="cut-summary" aria-label="Grade boundaries"></div>
         </section>
-      <div class="side">
-      <aside class="card policy" aria-labelledby="policy-title">
+        <section class="card results" aria-labelledby="results-title">
+        <div class="card-heading">
+          <div class="heading-row">
+            <h2 id="results-title">Grades</h2>
+            <div class="sort" role="group" aria-label="Grade list order">
+              <button type="button" id="sort-results-high" aria-pressed="true" aria-label="Show highest grade first">High</button>
+              <button type="button" id="sort-results-low" aria-pressed="false" aria-label="Show lowest grade first">Low</button>
+            </div>
+          </div>
+          <p id="results-context"></p>
+        </div>
+        <ul id="results-list" class="results-list" aria-live="polite"></ul>
+        </section>
+      </div>
+      <aside class="card side-card">
+      <div class="policy" aria-labelledby="policy-title">
         <div class="card-heading">
           <div class="heading-row">
             <h2 id="policy-title">Limits</h2>
@@ -171,30 +186,19 @@
             </table>
           </div>
         </form>
-      </aside>
-      <section class="card nearby" aria-labelledby="nearby-title">
-        <div class="card-heading">
-          <h2 id="nearby-title">Near each cut</h2>
-          <p>Students just below and above each boundary. Same scores move together.</p>
-        </div>
-        <div id="nearby" class="nearby-grid" aria-live="polite"></div>
-      </section>
       </div>
-      <section class="card results" aria-labelledby="results-title">
+      <section class="roster" aria-labelledby="roster-title">
         <div class="card-heading">
-          <div class="heading-row">
-            <h2 id="results-title">Grades</h2>
-            <div class="sort" role="group" aria-label="Grade list order">
-              <button type="button" id="sort-results-high" aria-pressed="true" aria-label="Show highest grade first">High</button>
-              <button type="button" id="sort-results-low" aria-pressed="false" aria-label="Show lowest grade first">Low</button>
-            </div>
-          </div>
-          <p id="results-context"></p>
+          <h2 id="roster-title">Students</h2>
         </div>
-        <ul id="results-list" class="results-list" aria-live="polite"></ul>
+        <div id="roster" class="roster-list" aria-live="polite"></div>
       </section>
+      </aside>
     </div>
   </main>
+  <footer class="site-footer frame">
+    <p id="app-version"></p>
+  </footer>
   <script>
     window.__gradeCurveBoot = setTimeout(function () {
       var el = document.getElementById('dataset');

@@ -1,13 +1,23 @@
 import { ScorePlot } from './plot.js';
+import { APP_VERSION } from './version.js';
 import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
 import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, looksLikeHeader,
   percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
-  lastNameParts, lastNameFromText, labelLastNames, nearCuts, nearPopText,
+  rosterDisplayName, rosterByGrade, nearPopText,
   varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
   findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, gradePalette,
   studentCount, DEFAULT_PALETTE, PALETTE_IDS, PALETTE_ROWS, paletteAppearance, MOTION_MS, motionEase, allowMotion } from './lib.js';
 
 const $ = id => document.getElementById(id);
+
+function paintVersion() {
+  const label = 'v' + APP_VERSION;
+  const footer = $('app-version');
+  if (footer) footer.textContent = label;
+  const help = $('help-version');
+  if (help) help.textContent = label;
+}
+paintVersion();
 const storageKey = 'lex1dx-grading-policy-v1';
 const presetStorageKey = 'lex1dx-grading-presets-v1';
 const percentScale = 1000000;
@@ -550,7 +560,7 @@ function update() {
   });
   plot.scheme = colorScheme;
   plot.set(dataset, fit?.cuts, reference?.cuts, rows.map(r => r.label), $('show-reference').checked, highFirst.chart);
-  renderNearby(fit?.cuts, rows.map(r => r.label), dataset);
+  renderRoster(fit?.cuts, rows.map(r => r.label), dataset);
 }
 async function manual(cuts) {
   const request = ++inspection;
@@ -610,14 +620,6 @@ function filePeople() {
     : (fromHeader >= 0 ? fromHeader : (rows[0] || []).length - 1);
   return pickPersonColumns(rows, !!$('header')?.checked, col);
 }
-function partsFor(record) {
-  if (record.last != null) {
-    return {last: record.last, initial: record.initial || '', fallback: record.nameFallback || ''};
-  }
-  const who = record.who || '';
-  if (!who || /^(?:ID |Row )/.test(who)) return {last: '', initial: '', fallback: /^(?:ID )/.test(who) ? who : ''};
-  return lastNameFromText(who, '');
-}
 function enrichRecords(records) {
   const rows = fileData?.rows;
   if (!rows) {
@@ -628,12 +630,13 @@ function enrichRecords(records) {
   hasPeople = hasPersonColumns(people);
   return records.map(r => {
     const row = rows[r.row - 1] || [];
-    const parts = lastNameParts(row, people);
     const who = studentLabel(row, people) || '';
-    return {...r, who, last: parts.last, initial: parts.initial, nameFallback: parts.fallback};
+    const fallback = people.idCol >= 0 && row[people.idCol] != null && String(row[people.idCol]).trim() !== ''
+      ? 'ID ' + String(row[people.idCol]).trim() : '';
+    return {...r, who, nameFallback: fallback};
   });
 }
-function bindNearMore(btn, pop, names) {
+function bindNameMore(btn, pop, names) {
   pop.textContent = nearPopText(names);
   let leaveTimer = 0;
   let openedByHover = false;
@@ -661,13 +664,13 @@ function bindNearMore(btn, pop, names) {
 function paintNameLine(holder, names) {
   holder.replaceChildren();
   const pop = document.createElement('div');
-  pop.className = 'near-pop';
+  pop.className = 'name-pop';
   pop.hidden = true;
   pop.setAttribute('role', 'tooltip');
-  const sep = () => Object.assign(document.createElement('span'), {className: 'near-sep', textContent: '·'});
+  const sep = () => Object.assign(document.createElement('span'), {className: 'roster-sep', textContent: '·'});
   const addName = name => {
     const span = document.createElement('span');
-    span.className = 'near-name';
+    span.className = 'roster-name';
     span.textContent = name;
     holder.append(span);
   };
@@ -678,17 +681,17 @@ function paintNameLine(holder, names) {
       if (shown.length) holder.append(sep());
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'near-more';
-      btn.textContent = '… +' + more;
+      btn.className = 'roster-more';
+      btn.textContent = '…';
       btn.setAttribute('aria-label', more + ' more students');
       btn.setAttribute('aria-expanded', 'false');
       holder.append(btn);
       holder.append(pop);
-      bindNearMore(btn, pop, names);
+      bindNameMore(btn, pop, names);
     } else {
       holder.append(pop);
     }
-    return holder.scrollWidth <= holder.clientWidth + 1;
+    return holder.scrollHeight <= holder.clientHeight + 1 && holder.scrollWidth <= holder.clientWidth + 1;
   };
   if (!names.length) return;
   if (fill(names, 0)) return;
@@ -700,70 +703,54 @@ function paintNameLine(holder, names) {
   }
   fill(names.slice(0, best), names.length - best);
 }
-function layoutAllNearNames(root) {
-  root.querySelectorAll('.near-names').forEach(holder => {
+function layoutAllRosterNames(root) {
+  root.querySelectorAll('.roster-names').forEach(holder => {
     const names = holder._names;
     if (!names) return;
     const width = holder.clientWidth;
-    if (holder._fitWidth === width) return;
+    const overflowed = holder.scrollHeight > holder.clientHeight + 1 || holder.scrollWidth > holder.clientWidth + 1;
+    const hasMore = !!holder.querySelector('.roster-more');
+    if (holder._fitWidth === width && !(overflowed && !hasMore)) return;
     closeNearPop();
     paintNameLine(holder, names);
     holder._names = names;
     holder._fitWidth = holder.clientWidth;
   });
 }
-function renderNearby(cuts, labels, data) {
-  const box = $('nearby');
-  const card = document.querySelector('.nearby');
+function renderRoster(cuts, labels, data) {
+  const box = $('roster');
+  const section = document.querySelector('.roster');
   if (!box) return;
   closeNearPop();
-  document.querySelectorAll('body > .near-pop').forEach(el => el.remove());
+  document.querySelectorAll('body > .name-pop').forEach(el => el.remove());
   if (!hasPeople) {
-    if (card) card.hidden = true;
+    if (section) section.hidden = true;
     box.replaceChildren();
     return;
   }
-  if (card) card.hidden = false;
-  const items = data && cuts ? nearCuts({
+  if (section) section.hidden = false;
+  const groups = data && cuts ? rosterByGrade({
     values: data.values, cuts, labels,
-    studentsAt: score => byScore.get(score) || [],
-    namesFor: record => {
-      const parts = partsFor(record);
-      const label = parts.last || parts.fallback || record.who || '';
-      return /^Row /.test(label) ? '' : label;
-    }
+    records: accepted,
+    nameFor: rosterDisplayName
   }) : [];
-  if (!items.length) {
-    box.replaceChildren(Object.assign(document.createElement('p'), {className: 'near-empty',
-      textContent: data && cuts ? 'With one grade there are no boundaries.' : 'Students next to each cut appear once the curve is ready.'}));
+  if (!groups.length) {
+    box.replaceChildren(Object.assign(document.createElement('p'), {className: 'roster-empty',
+      textContent: 'Students appear once the curve is ready.'}));
     return;
   }
-  const shown = highFirst.policy ? items.slice().reverse() : items;
-  const side = (tag, info) => {
-    const div = document.createElement('div');
-    div.className = 'near-side';
-    const label = document.createElement('span');
-    label.className = 'near-tag';
-    label.textContent = tag;
-    const names = labelLastNames((info.people || []).map(partsFor));
-    const holder = document.createElement('div');
-    holder.className = 'near-names';
-    holder._names = names;
-    const count = document.createElement('span');
-    count.className = 'visually-hidden';
-    count.textContent = studentCount(info.count) + ' at ' + nfmt(info.score);
-    div.append(label, holder, count);
-    return {div, holder, names};
-  };
+  const shown = highFirst.policy ? groups.slice().reverse() : groups;
   const built = [];
-  box.replaceChildren(...shown.map(item => {
+  box.replaceChildren(...shown.map(group => {
     const div = document.createElement('div');
-    div.className = 'near-item';
-    const title = Object.assign(document.createElement('div'), {className: 'near-title', textContent: item.lower + ' | ' + item.upper});
-    const below = side('Top of ' + item.lower, item.below);
-    const above = side('Bottom of ' + item.upper, item.above);
-    div.append(title, below.div, above.div);
-    built.push(below, above);
+    div.className = 'roster-grade';
+    const label = Object.assign(document.createElement('div'), {className: 'roster-label', textContent: group.label});
+    const holder = document.createElement('div');
+    holder.className = 'roster-names';
+    holder._names = group.names;
+    label.setAttribute('title', studentCount(group.people.length));
+    div.append(label, holder);
+    built.push({holder, names: group.names});
     return div;
   }));
   requestAnimationFrame(() => {
@@ -772,7 +759,7 @@ function renderNearby(cuts, labels, data) {
       holder._names = names;
       holder._fitWidth = holder.clientWidth;
     });
-    if (!nearNameObs) nearNameObs = new ResizeObserver(() => layoutAllNearNames(box));
+    if (!nearNameObs) nearNameObs = new ResizeObserver(() => layoutAllRosterNames(box));
     nearNameObs.disconnect();
     built.forEach(({holder}) => nearNameObs.observe(holder));
   });
@@ -787,7 +774,7 @@ const plot = new ScorePlot($('plot'), $('hist'), $('handles'), $('cut-summary'),
   tip: $('bar-tip'),
   studentsAt: score => byScore.get(score) || []
 });
-plot.onMove = (cuts, labels, data) => renderNearby(cuts, labels, data);
+plot.onMove = (cuts, labels, data) => renderRoster(cuts, labels, data);
 plot.scheme = colorScheme;
 
 const localeDecimal = (() => {

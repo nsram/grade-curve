@@ -1,4 +1,4 @@
-import { joinBarNames, gradePalette, paletteAppearance, DEFAULT_PALETTE, mixHex, MOTION_MS, motionEase, allowMotion } from './lib.js';
+import { joinBarNames, sortByScoreHighToLow, gradePalette, paletteAppearance, DEFAULT_PALETTE, mixHex, MOTION_MS, motionEase, allowMotion } from './lib.js';
 
 function cssVar(name, fallback) {
   try {
@@ -365,18 +365,18 @@ export class ScorePlot {
     const indices = this.barValues[bar];
     if (!indices.length) { this.hideTip(); return; }
     const format = n => Number.isFinite(n) ? n.toLocaleString(undefined, {maximumSignificantDigits: 6}) : String(n);
-    const order = this.highFirst ? [...indices].reverse() : [...indices];
-    const groups = order.map(j => ({
-      score: this.dataset.values[j],
-      count: this.dataset.counts[j+1] - this.dataset.counts[j],
-      names: (this.studentsAt(this.dataset.values[j]) || []).map(r => r.who).filter(who => who && !/^Row /.test(who))
-    }));
     const lo = this.dataset.values[indices[0]], hi = this.dataset.values[indices[indices.length-1]];
-    const total = groups.reduce((n, g) => n + g.count, 0);
+    const total = indices.reduce((n, j) => n + (this.dataset.counts[j+1] - this.dataset.counts[j]), 0);
     const title = (lo === hi ? format(lo) : format(lo) + '–' + format(hi))
       + ' · ' + total.toLocaleString() + (total === 1 ? ' student' : ' students');
-    const names = groups.flatMap(g => g.names);
-    const list = joinBarNames(names);
+    const people = [];
+    for (const j of indices) {
+      const score = this.dataset.values[j];
+      for (const r of (this.studentsAt(score) || [])) {
+        if (r.who && !/^Row /.test(r.who)) people.push(r);
+      }
+    }
+    const list = joinBarNames(sortByScoreHighToLow(people).map(r => r.who));
     this.tip.replaceChildren(Object.assign(document.createElement('strong'), {textContent: title}));
     if (list) this.tip.append(Object.assign(document.createElement('p'), {textContent: list}));
     this.tip.hidden = false;
