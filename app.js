@@ -1,7 +1,8 @@
 import { ScorePlot } from './plot.js';
 import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
 import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, looksLikeHeader,
-  percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel,
+  percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
+  lastNameParts, lastNameFromText, labelLastNames, nearCuts, nearPopText,
   varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
   findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, gradePalette,
   studentCount, DEFAULT_PALETTE, PALETTE_IDS, PALETTE_ROWS, paletteAppearance, MOTION_MS, motionEase, allowMotion } from './lib.js';
@@ -246,9 +247,10 @@ function limitInputs() {
     const remove = document.createElement('button');
     remove.type = 'button';
     remove.className = 'row-remove';
-    remove.textContent = 'Remove';
-    remove.setAttribute('aria-label', 'Remove ' + (row.label || 'grade'));
+    remove.setAttribute('aria-label', 'Remove grade' + (row.label ? ' ' + row.label : ''));
+    remove.title = 'Remove grade';
     remove.disabled = rows.length <= 1;
+    remove.innerHTML = '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false"><path d="M4 4l8 8M12 4L4 12" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg>';
     remove.addEventListener('click', () => removeGrade(j));
     actions.append(remove);
     return tr;
@@ -368,13 +370,12 @@ async function solve() {
 function currentFit() { return manualFit || solution?.fit; }
 function renderVariance(fit) {
   const el = $('variance');
-  if (!fit || !totalFit || totalFit.structuralZero) {
-    el.textContent = totalFit?.structuralZero ? 'No score variation' : '—';
+  const label = pct => pct == null ? 'Fit: —' : 'Fit: ' + percentLabel(pct) + '%';
+  if (!fit || !totalFit || totalFit.structuralZero || totalFit.numericZero || fit.numericZero) {
+    el.textContent = 'Fit: —';
     return;
   }
-  if (totalFit.numericZero || fit.numericZero) { el.textContent = '—'; return; }
-  const pct = varianceRetained(fit.normalizedSSE, totalFit.normalizedSSE);
-  el.textContent = pct == null ? '—' : percentLabel(pct) + '% variance';
+  el.textContent = label(varianceRetained(fit.normalizedSSE, totalFit.normalizedSSE));
 }
 let resultMotion = {raf: 0, start: 0, from: new Map(), to: new Map()};
 function stopResultMotion() {
@@ -549,6 +550,7 @@ function update() {
   });
   plot.scheme = colorScheme;
   plot.set(dataset, fit?.cuts, reference?.cuts, rows.map(r => r.label), $('show-reference').checked, highFirst.chart);
+  renderNearby(fit?.cuts, rows.map(r => r.label), dataset);
 }
 async function manual(cuts) {
   const request = ++inspection;
@@ -563,10 +565,229 @@ async function manual(cuts) {
   }
 }
 let byScore = new Map();
+let openNearPop = null;
+let nearNameObs = null;
+function closeNearPop() {
+  if (!openNearPop) return;
+  openNearPop.hidden = true;
+  if (openNearPop._btn) openNearPop._btn.setAttribute('aria-expanded', 'false');
+  openNearPop = null;
+}
+function positionNearPop(btn, pop) {
+  const br = btn.getBoundingClientRect();
+  pop.style.position = 'fixed';
+  pop.style.left = Math.max(8, br.left) + 'px';
+  pop.style.right = 'auto';
+  pop.style.top = (br.bottom + 4) + 'px';
+  pop.style.bottom = 'auto';
+  const pr = pop.getBoundingClientRect();
+  if (pr.bottom > window.innerHeight - 8) {
+    pop.style.top = 'auto';
+    pop.style.bottom = (window.innerHeight - br.top + 4) + 'px';
+  }
+  if (pr.right > window.innerWidth - 8) {
+    pop.style.left = 'auto';
+    pop.style.right = '8px';
+  }
+}
+function openNearPopFor(btn, pop) {
+  if (openNearPop && openNearPop !== pop) closeNearPop();
+  if (pop.parentElement !== document.body) document.body.append(pop);
+  pop.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  pop._btn = btn;
+  openNearPop = pop;
+  positionNearPop(btn, pop);
+}
+let hasPeople = false;
+function filePeople() {
+  const rows = fileData?.rows;
+  if (!rows) return {nameCols: [], idCol: -1};
+  const raw = $('column')?.value;
+  const fromSelect = raw !== '' && raw != null ? Number(raw) : NaN;
+  const fromHeader = (rows[0] || []).findIndex(h => /^score$/i.test(String(h || '').trim()));
+  const col = Number.isFinite(fromSelect) && fromSelect >= 0 ? fromSelect
+    : (fromHeader >= 0 ? fromHeader : (rows[0] || []).length - 1);
+  return pickPersonColumns(rows, !!$('header')?.checked, col);
+}
+function partsFor(record) {
+  if (record.last != null) {
+    return {last: record.last, initial: record.initial || '', fallback: record.nameFallback || ''};
+  }
+  const who = record.who || '';
+  if (!who || /^(?:ID |Row )/.test(who)) return {last: '', initial: '', fallback: /^(?:ID )/.test(who) ? who : ''};
+  return lastNameFromText(who, '');
+}
+function enrichRecords(records) {
+  const rows = fileData?.rows;
+  if (!rows) {
+    hasPeople = records.some(r => r.who && !/^Row /.test(r.who));
+    return records.map(r => ({...r, who: (r.who && !/^Row /.test(r.who)) ? r.who : ''}));
+  }
+  const people = filePeople();
+  hasPeople = hasPersonColumns(people);
+  return records.map(r => {
+    const row = rows[r.row - 1] || [];
+    const parts = lastNameParts(row, people);
+    const who = studentLabel(row, people) || '';
+    return {...r, who, last: parts.last, initial: parts.initial, nameFallback: parts.fallback};
+  });
+}
+function bindNearMore(btn, pop, names) {
+  pop.textContent = nearPopText(names);
+  let leaveTimer = 0;
+  let openedByHover = false;
+  const isFine = event => event.pointerType !== 'touch';
+  const cancel = () => clearTimeout(leaveTimer);
+  const later = () => { leaveTimer = setTimeout(() => { if (openNearPop === pop) closeNearPop(); }, 160); };
+  btn.addEventListener('pointerenter', event => {
+    if (!isFine(event)) return;
+    cancel();
+    openedByHover = true;
+    openNearPopFor(btn, pop);
+  });
+  btn.addEventListener('pointerleave', event => { if (isFine(event)) later(); });
+  pop.addEventListener('pointerenter', event => { if (isFine(event)) cancel(); });
+  pop.addEventListener('pointerleave', event => { if (isFine(event)) later(); });
+  btn.addEventListener('click', event => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (openedByHover && openNearPop === pop) { openedByHover = false; return; }
+    openedByHover = false;
+    if (openNearPop === pop) closeNearPop();
+    else openNearPopFor(btn, pop);
+  });
+}
+function paintNameLine(holder, names) {
+  holder.replaceChildren();
+  const pop = document.createElement('div');
+  pop.className = 'near-pop';
+  pop.hidden = true;
+  pop.setAttribute('role', 'tooltip');
+  const sep = () => Object.assign(document.createElement('span'), {className: 'near-sep', textContent: '·'});
+  const addName = name => {
+    const span = document.createElement('span');
+    span.className = 'near-name';
+    span.textContent = name;
+    holder.append(span);
+  };
+  const fill = (shown, more) => {
+    holder.replaceChildren();
+    shown.forEach((name, i) => { if (i) holder.append(sep()); addName(name); });
+    if (more) {
+      if (shown.length) holder.append(sep());
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'near-more';
+      btn.textContent = '… +' + more;
+      btn.setAttribute('aria-label', more + ' more students');
+      btn.setAttribute('aria-expanded', 'false');
+      holder.append(btn);
+      holder.append(pop);
+      bindNearMore(btn, pop, names);
+    } else {
+      holder.append(pop);
+    }
+    return holder.scrollWidth <= holder.clientWidth + 1;
+  };
+  if (!names.length) return;
+  if (fill(names, 0)) return;
+  let lo = 0, hi = names.length - 1, best = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (fill(names.slice(0, mid), names.length - mid)) { best = mid; lo = mid + 1; }
+    else hi = mid - 1;
+  }
+  fill(names.slice(0, best), names.length - best);
+}
+function layoutAllNearNames(root) {
+  root.querySelectorAll('.near-names').forEach(holder => {
+    const names = holder._names;
+    if (!names) return;
+    const width = holder.clientWidth;
+    if (holder._fitWidth === width) return;
+    closeNearPop();
+    paintNameLine(holder, names);
+    holder._names = names;
+    holder._fitWidth = holder.clientWidth;
+  });
+}
+function renderNearby(cuts, labels, data) {
+  const box = $('nearby');
+  const card = document.querySelector('.nearby');
+  if (!box) return;
+  closeNearPop();
+  document.querySelectorAll('body > .near-pop').forEach(el => el.remove());
+  if (!hasPeople) {
+    if (card) card.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  if (card) card.hidden = false;
+  const items = data && cuts ? nearCuts({
+    values: data.values, cuts, labels,
+    studentsAt: score => byScore.get(score) || [],
+    namesFor: record => {
+      const parts = partsFor(record);
+      const label = parts.last || parts.fallback || record.who || '';
+      return /^Row /.test(label) ? '' : label;
+    }
+  }) : [];
+  if (!items.length) {
+    box.replaceChildren(Object.assign(document.createElement('p'), {className: 'near-empty',
+      textContent: data && cuts ? 'With one grade there are no boundaries.' : 'Students next to each cut appear once the curve is ready.'}));
+    return;
+  }
+  const shown = highFirst.policy ? items.slice().reverse() : items;
+  const side = (tag, info) => {
+    const div = document.createElement('div');
+    div.className = 'near-side';
+    const label = document.createElement('span');
+    label.className = 'near-tag';
+    label.textContent = tag;
+    const names = labelLastNames((info.people || []).map(partsFor));
+    const holder = document.createElement('div');
+    holder.className = 'near-names';
+    holder._names = names;
+    const count = document.createElement('span');
+    count.className = 'visually-hidden';
+    count.textContent = studentCount(info.count) + ' at ' + nfmt(info.score);
+    div.append(label, holder, count);
+    return {div, holder, names};
+  };
+  const built = [];
+  box.replaceChildren(...shown.map(item => {
+    const div = document.createElement('div');
+    div.className = 'near-item';
+    const title = Object.assign(document.createElement('div'), {className: 'near-title', textContent: item.lower + ' | ' + item.upper});
+    const below = side('Top of ' + item.lower, item.below);
+    const above = side('Bottom of ' + item.upper, item.above);
+    div.append(title, below.div, above.div);
+    built.push(below, above);
+    return div;
+  }));
+  requestAnimationFrame(() => {
+    built.forEach(({holder, names}) => {
+      paintNameLine(holder, names);
+      holder._names = names;
+      holder._fitWidth = holder.clientWidth;
+    });
+    if (!nearNameObs) nearNameObs = new ResizeObserver(() => layoutAllNearNames(box));
+    nearNameObs.disconnect();
+    built.forEach(({holder}) => nearNameObs.observe(holder));
+  });
+}
+document.addEventListener('keydown', event => { if (event.key === 'Escape') closeNearPop(); });
+document.addEventListener('pointerdown', event => {
+  if (!openNearPop) return;
+  if (openNearPop.contains(event.target) || openNearPop._btn?.contains(event.target)) return;
+  closeNearPop();
+});
 const plot = new ScorePlot($('plot'), $('hist'), $('handles'), $('cut-summary'), manual, {
   tip: $('bar-tip'),
   studentsAt: score => byScore.get(score) || []
 });
+plot.onMove = (cuts, labels, data) => renderNearby(cuts, labels, data);
 plot.scheme = colorScheme;
 
 const localeDecimal = (() => {
@@ -619,6 +840,7 @@ async function prepareData(records, label, notes = []) {
   clearTimeout(fitTimer);
   fitTimer = 0;
   dataset = solution = manualFit = proposed = activeLimits = totalFit = null;
+  hasPeople = false;
   busy = false;
   setFitStatus('idle');
   accepted = [];
@@ -637,7 +859,7 @@ async function prepareData(records, label, notes = []) {
     const data = await call('load', {scores: records.map(row => row.score)});
     if (token !== generation) return;
     dataset = data;
-    accepted = records.map(r => ({...r, who: r.who || 'Row ' + r.row}));
+    accepted = enrichRecords(records);
     byScore = new Map();
     for (const record of accepted) {
       const same = byScore.get(record.score);
@@ -664,7 +886,7 @@ function loadColumn() {
   const notes = importNotes(parsed, {workbook: !!workbook, hint: fileData.hint,
     columnName: fileData.columns?.[col]?.header ?? ''});
   const people = pickPersonColumns(fileData.rows, $('header').checked, col);
-  for (const record of parsed.records) record.who = studentLabel(fileData.rows[record.row - 1], people) || 'Row ' + record.row;
+  for (const record of parsed.records) record.who = studentLabel(fileData.rows[record.row - 1], people) || '';
   updateColumnUse(col, people);
   void prepareData(parsed.records, fileData.name, notes);
 }
@@ -697,6 +919,7 @@ async function readFile(file) {
   clearTimeout(fitTimer);
   fitTimer = 0;
   dataset = solution = manualFit = proposed = activeLimits = totalFit = null;
+  hasPeople = false;
   busy = false;
   setFitStatus('idle');
   $('dataset').textContent = 'Reading ' + file.name + '…';

@@ -204,10 +204,10 @@ function headerAt(rows, hasHeader, index) {
 export function columnUseNote({rows, hasHeader, scoreCol, nameCols = [], columnCount}) {
   const score = 'Score = "' + headerAt(rows, hasHeader, scoreCol) + '"';
   const width = columnCount ?? rows.reduce((n, row) => Math.max(n, row.length), 0);
-  if (width <= 1) return 'Using columns: ' + score + ' (only column)';
+  if (width <= 1) return 'Columns: ' + score + ' (only column)';
   const names = (nameCols || []).map(j => headerAt(rows, hasHeader, j));
   const name = names.length ? 'Name = "' + names.join('" + "') + '"' : 'Name: none';
-  return 'Using columns: ' + name + ', ' + score;
+  return 'Columns: ' + name + ', ' + score;
 }
 
 // Columns whose numeric cells are mostly formatted as percent in an Excel sheet.
@@ -532,6 +532,10 @@ export function pickPersonColumns(rows, hasHeader, scoreCol = -1) {
   return {nameCols, idCol: find(/^(?:student |learner )?(?:id|number|no|roll no|roll number)$|(?:^| )id(?: |$)/)};
 }
 
+export function hasPersonColumns({nameCols = [], idCol = -1} = {}) {
+  return (nameCols && nameCols.length > 0) || idCol >= 0;
+}
+
 export function studentLabel(row, {nameCols, idCol}) {
   const text = nameCols.map(j => row[j]).filter(v => v != null && String(v).trim() !== '').map(v => String(v).trim()).join(' ');
   if (text) return text;
@@ -539,15 +543,77 @@ export function studentLabel(row, {nameCols, idCol}) {
   return id != null && String(id).trim() !== '' ? 'ID ' + String(id).trim() : '';
 }
 
+function firstLetter(text) {
+  const m = String(text || '').trim().match(/[\p{L}\p{N}]/u);
+  return m ? m[0].toUpperCase() : '';
+}
+
+export function lastNameFromText(text, fallback = '') {
+  const raw = String(text || '').trim();
+  if (!raw) return {last: '', initial: '', fallback};
+  if (raw.includes(',')) {
+    const last = raw.slice(0, raw.indexOf(',')).trim();
+    const given = raw.slice(raw.indexOf(',') + 1).trim();
+    return {last, initial: firstLetter(given), fallback};
+  }
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (tokens.length === 1) return {last: tokens[0], initial: '', fallback};
+  return {last: tokens[tokens.length - 1], initial: firstLetter(tokens[0]), fallback};
+}
+
+export function lastNameParts(row, {nameCols = [], idCol = -1} = {}) {
+  const cells = nameCols.map(j => row?.[j]).filter(v => v != null && String(v).trim() !== '').map(v => String(v).trim());
+  const fallback = idCol >= 0 && row?.[idCol] != null && String(row[idCol]).trim() !== ''
+    ? 'ID ' + String(row[idCol]).trim() : '';
+  if (!cells.length) return {last: '', initial: '', fallback};
+  if (nameCols.length >= 2 && cells.length >= 2) {
+    return {last: cells[cells.length - 1], initial: firstLetter(cells[0]), fallback};
+  }
+  return lastNameFromText(cells.join(' '), fallback);
+}
+
+// Distinguish duplicate last names in one list: "Tan, A" when initials differ, otherwise "Tan (2)".
+export function labelLastNames(parts) {
+  const labels = parts.map(p => p.last || p.fallback || '');
+  const groups = new Map();
+  parts.forEach((p, i) => {
+    const key = p.last || p.fallback || '';
+    if (!key) return;
+    const list = groups.get(key) || [];
+    list.push(i);
+    groups.set(key, list);
+  });
+  for (const idxs of groups.values()) {
+    if (idxs.length < 2) continue;
+    const initials = idxs.map(i => parts[i].initial);
+    const uniqueInitials = initials.every(Boolean) && new Set(initials).size === initials.length;
+    if (uniqueInitials) {
+      idxs.forEach(i => { labels[i] = parts[i].last + ', ' + parts[i].initial; });
+      continue;
+    }
+    const seen = new Map();
+    idxs.forEach(i => {
+      const base = parts[i].last
+        ? (parts[i].initial ? parts[i].last + ', ' + parts[i].initial : parts[i].last)
+        : (parts[i].fallback || '');
+      const n = (seen.get(base) || 0) + 1;
+      seen.set(base, n);
+      labels[i] = n === 1 ? base : base + ' (' + n + ')';
+    });
+  }
+  return labels;
+}
+
 // For every boundary (cuts has the two ends plus one entry per boundary), the students with the highest
 // score in the lower grade and the lowest score in the upper grade. studentsAt(score) returns the
 // accepted records {row, score, who?} with exactly that score.
-export function nearCuts({values, cuts, labels, studentsAt, limit = 3}) {
+export function nearCuts({values, cuts, labels, studentsAt, namesFor, limit = Infinity}) {
   if (!cuts) return [];
   const side = score => {
     const list = studentsAt(score);
-    const names = list.map(r => r.who).filter(Boolean);
-    return {score, count: list.length, names: names.slice(0, limit), more: Math.max(0, names.length - limit)};
+    const raw = list.map(r => namesFor ? namesFor(r) : r.who).filter(Boolean);
+    const cap = Number.isFinite(limit) ? limit : raw.length;
+    return {score, count: list.length, names: raw.slice(0, cap), more: Math.max(0, raw.length - cap), people: list};
   };
   const items = [];
   for (let j = 1; j < cuts.length - 1; j++)
@@ -561,13 +627,18 @@ export function nearText(side, format) {
   return head + ': ' + side.names.join('; ') + (side.more ? '; and ' + side.more + ' more' : '');
 }
 
+export const NEAR_POP_CAP = 25;
+export function nearPopText(names, cap = NEAR_POP_CAP) {
+  const list = Array.isArray(names) ? names : [];
+  if (list.length <= cap) return list.join(' · ');
+  return list.slice(0, cap).join(' · ') + ' … and ' + (list.length - cap) + ' more';
+}
 
-// Join student names for a histogram bar popup. Middle dots, not commas, so
-// imported "Last, First" names stay readable.
-export function joinBarNames(names, limit = 15) {
-  const shown = names.slice(0, limit);
-  const more = names.length - shown.length;
-  return shown.join(' · ') + (more ? ' · +' + more + ' more' : '');
+
+// Join student names for a histogram bar popup. Same cap and wording as the
+// near-cutoff popover. Middle dots, not commas, so "Last, First" names stay readable.
+export function joinBarNames(names, limit = NEAR_POP_CAP) {
+  return nearPopText(names, limit);
 }
 
 // Built-in Example class: 150 scores in a fixed order, with fictional names and IDs.

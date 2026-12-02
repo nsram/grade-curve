@@ -291,7 +291,7 @@ export function paintSummaryCard(ctx, model) {
   const variance = model.varianceText && model.varianceText !== '—' ? model.varianceText : '';
   const meta = [classSize, variance].filter(Boolean).join('   ·   ');
   ctx.fillStyle = '#e3efed';
-  ctx.font = '600 16px system-ui, sans-serif';
+  ctx.font = '400 16px Georgia, "Iowan Old Style", "Times New Roman", serif';
   ctx.textAlign = 'right';
   ctx.fillText(meta, W - 28, 36);
 

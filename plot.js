@@ -369,7 +369,7 @@ export class ScorePlot {
     const groups = order.map(j => ({
       score: this.dataset.values[j],
       count: this.dataset.counts[j+1] - this.dataset.counts[j],
-      names: (this.studentsAt(this.dataset.values[j]) || []).map(r => r.who).filter(Boolean)
+      names: (this.studentsAt(this.dataset.values[j]) || []).map(r => r.who).filter(who => who && !/^Row /.test(who))
     }));
     const lo = this.dataset.values[indices[0]], hi = this.dataset.values[indices[indices.length-1]];
     const total = groups.reduce((n, g) => n + g.count, 0);
