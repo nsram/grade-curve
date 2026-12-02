@@ -1,0 +1,779 @@
+// Pure helpers with no DOM access. Shared by app.js, the single-file bundle and the node tests.
+
+// Papa Parse escapes cells that a spreadsheet could run as a formula. Plain numbers such as -5 or
+// 85% must pass through unchanged, so only other values starting with + or - are escaped.
+export const CSV_FORMULA = /^(?:[=@\t\r]|[+-](?!\s*[\d.,]+\s*%?$)).*$/;
+
+export const percentText = value => Number((value * 100).toPrecision(12)) + '%';
+
+// Rebuilds the imported sheet with one extra column, keeping every original column and row in order.
+// rows are arrays of cells exactly as read. records are {row: 1-based row number, score} for the rows
+// whose score was accepted. Rows that were skipped (blank or non-numeric score) get an empty grade.
+export function buildGradebook({rows, hasHeader, records, gradeFor, gradeHeader = 'Grade', percentCols = []}) {
+  const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
+  const first = hasHeader ? 1 : 0;
+  const names = Array.from({length: width}, (_, j) => {
+    const cell = hasHeader ? rows[0]?.[j] : null;
+    return cell == null || cell === '' ? 'Column ' + (j + 1) : String(cell);
+  });
+  let label = gradeHeader;
+  if (names.includes(label)) label = gradeHeader + ' (Grade Curve)';
+  for (let i = 2; names.includes(label); i++) label = gradeHeader + ' (Grade Curve ' + i + ')';
+  const gradeByRow = new Map(records.map(record => [record.row, gradeFor(record.score)]));
+  const pct = new Set(percentCols);
+  const table = [[...names, label]];
+  for (let i = first; i < rows.length; i++) {
+    const row = rows[i];
+    const cells = Array.from({length: width}, (_, j) => {
+      const cell = row[j];
+      if (cell == null) return '';
+      return pct.has(j) && typeof cell === 'number' ? percentText(cell) : cell;
+    });
+    table.push([...cells, gradeByRow.get(i + 1) ?? '']);
+  }
+  return table;
+}
+
+// A leading byte order mark lets Excel read accented names as UTF-8.
+export const toCsv = (Papa, table) => '\ufeff' + Papa.unparse(table, {escapeFormulae: CSV_FORMULA});
+
+export const downloadName = (fileName, fallback = 'grades.csv') =>
+  fileName ? fileName.replace(/\.[^./\\]+$/, '') + '-graded.csv' : fallback;
+
+// ---------------------------------------------------------------------------------------------
+// Import: number parsing, score column detection, percent and fraction handling.
+// ---------------------------------------------------------------------------------------------
+
+const GROUP_SPACES = /[\s\u00a0\u202f\u2009']/g;
+
+function normalizeNumber(text, decimal) {
+  const thousands = decimal === ',' ? '.' : ',';
+  const grouped = new RegExp('^[+-]?\\d{1,3}(?:\\' + thousands + '\\d{3})+(?:\\' + decimal + '\\d*)?$');
+  const simple = new RegExp('^[+-]?(?:\\d+(?:\\' + decimal + '\\d*)?|\\' + decimal + '\\d+)(?:e[+-]?\\d+)?$', 'i');
+  if (grouped.test(text)) return text.split(thousands).join('').replace(decimal, '.');
+  if (simple.test(text)) return text.replace(decimal, '.');
+  return null;
+}
+
+// Parses text such as "85", "85%", "1,234.5", "1.234,5", "85,5" or "1 234,5".
+// decimal says which character is the decimal mark. Returns {value, percent} or null.
+export function parseNumberText(raw, decimal = '.') {
+  let text = String(raw).trim().replace(/\u2212/g, '-');
+  let percent = false;
+  if (text.endsWith('%')) {
+    percent = true;
+    text = text.slice(0, -1);
+  }
+  text = text.replace(GROUP_SPACES, '');
+  const normal = text === '' ? null : normalizeNumber(text, decimal);
+  const value = normal === null ? NaN : Number(normal);
+  return Number.isFinite(value) ? {value, percent} : null;
+}
+
+// Decides per column whether "," or "." is the decimal mark. Clear evidence wins. A lone group such
+// as "1,234" is ambiguous and follows the reader's locale.
+export function detectDecimal(cells, localeDecimal = '.') {
+  let us = 0, eu = 0, ambiguousComma = 0;
+  for (const cell of cells) {
+    const text = String(cell).trim().replace(/%$/, '').replace(GROUP_SPACES, '');
+    const dot = text.lastIndexOf('.'), comma = text.lastIndexOf(',');
+    if (dot >= 0 && comma >= 0) { if (dot > comma) us++; else eu++; }
+    else if (comma >= 0) {
+      if (/,.*,/.test(text)) us++;
+      else if (text.length - comma - 1 !== 3) eu++;
+      else ambiguousComma++;
+    } else if (/\..*\./.test(text)) eu++;
+  }
+  if (us !== eu) return us > eu ? '.' : ',';
+  if (us === 0 && ambiguousComma > 0) return localeDecimal;
+  return '.';
+}
+
+const scaleFraction = value => Number((value * 100).toPrecision(12));
+
+// Reads one column of rows into score records {row, score} (row is the 1-based row number).
+// percentFormat marks an Excel column formatted as percent, whose stored 0.85 means 85.
+export function parseColumn(rows, {col, hasHeader, percentFormat = false, localeDecimal = '.', fractionToPercent = false}) {
+  const first = hasHeader ? 1 : 0;
+  const strings = [];
+  for (let i = first; i < rows.length; i++) {
+    const cell = rows[i][col];
+    if (typeof cell === 'string' && cell.trim() !== '') strings.push(cell);
+  }
+  const decimal = detectDecimal(strings, localeDecimal);
+  const records = [];
+  const badRows = [];
+  let blank = 0, invalid = 0, percentSigns = 0, excelPercent = 0;
+  for (let i = first; i < rows.length; i++) {
+    const cell = rows[i][col];
+    if (cell == null || (typeof cell === 'string' && cell.trim() === '')) { blank++; continue; }
+    let score = null;
+    if (typeof cell === 'number') {
+      if (Number.isFinite(cell)) {
+        score = percentFormat ? scaleFraction(cell) : cell;
+        if (percentFormat) excelPercent++;
+      }
+    } else if (typeof cell === 'string') {
+      const parsed = parseNumberText(cell, decimal);
+      if (parsed) {
+        score = parsed.value;
+        if (parsed.percent) percentSigns++;
+      }
+    }
+    if (score === null) {
+      invalid++;
+      if (badRows.length < 5) badRows.push(i + 1);
+    } else records.push({row: i + 1, score});
+  }
+  const fractionLike = !percentFormat && percentSigns === 0 && records.length > 0 &&
+    records.every(r => r.score >= 0 && r.score <= 1) && records.some(r => r.score !== 0 && r.score !== 1);
+  const scaledFractions = fractionToPercent && !percentFormat;
+  if (scaledFractions) for (const record of records) record.score = scaleFraction(record.score);
+  return {records, blank, invalid, badRows, decimal, percentSigns, excelPercent, fractionLike, scaledFractions};
+}
+
+const normalizeHeader = text => String(text ?? '').toLowerCase().replace(/%/g, ' % ')
+  .replace(/[^a-z0-9% ]+/g, ' ').replace(/\s+/g, ' ').trim();
+const ID_LIKE = /(?:^| )(?:id|identifier|number|no|roll|section|sec|year|class|row|seat|index)(?: |$)|^#/;
+const TIERS = [
+  /^(?:(?:finals?|totals?|overall|course|weighted|exams?|tests?|raw|midterms?) )*(?:score|scores|total|points|marks?|percent|percentage|pct|%)$/,
+  /^(?:(?:finals?|course|overall|midterms?) )?grade (?:%|percent|percentage|pct)$/,
+  /^(?:finals?|exams?|tests?|overall|pts|midterms?)(?: (?:exams?|tests?|grade|marks?|scores?|midterms?))?$/,
+  /score|total|percent|points|marks?|finals?|exams?|midterms?|%|pct/,
+];
+
+// 0 = not an ID column and no match; otherwise 1 (strongest) to 3 by how well the header names a score.
+export function headerTier(header) {
+  const text = normalizeHeader(header);
+  if (!text || ID_LIKE.test(text)) return 0;
+  const tier = TIERS.findIndex(pattern => pattern.test(text));
+  return tier < 0 ? 0 : tier === 3 ? 3 : tier === 0 || tier === 1 ? 1 : 2;
+}
+
+export function looksLikeHeader(row) {
+  return row.some(cell => typeof cell === 'string' && cell.trim() !== '' &&
+    !parseNumberText(cell, '.') && !parseNumberText(cell, ','));
+}
+
+export function analyzeColumns(rows, {hasHeader, localeDecimal = '.', percentCols = []}) {
+  const width = rows.reduce((n, row) => Math.max(n, row.length), 0);
+  return Array.from({length: width}, (_, index) => {
+    const cell = hasHeader ? rows[0]?.[index] : null;
+    const header = cell == null || cell === '' ? 'Column ' + (index + 1) : String(cell);
+    const parsed = parseColumn(rows, {col: index, hasHeader, localeDecimal, percentFormat: percentCols.includes(index)});
+    const numeric = parsed.records.length;
+    const filled = numeric + parsed.invalid;
+    const nameLike = hasHeader && cell != null && cell !== '' && ID_LIKE.test(normalizeHeader(cell));
+    return {index, header, numeric, filled, tier: hasHeader ? headerTier(cell) : 0, idLike: nameLike,
+      eligible: numeric > 0 && numeric >= filled / 2};
+  });
+}
+
+// Picks the most likely score column. ambiguous lists the columns that tied; message explains in words.
+export function chooseScoreColumn(columns) {
+  const usable = columns.filter(c => c.eligible && !c.idLike);
+  for (const tier of [1, 2, 3]) {
+    const matches = usable.filter(c => c.tier === tier);
+    if (matches.length) {
+      const names = matches.map(c => '"' + c.header + '"').join(', ');
+      return {index: matches[0].index, ambiguous: matches.length > 1,
+        message: matches.length > 1
+          ? 'Several score columns (' + names + '). Using "' + matches[0].header + '".'
+          : ''};
+    }
+  }
+  if (usable.length) {
+    const pick = usable.length === 1 ? usable[0] : usable[usable.length - 1];
+    return {index: pick.index, ambiguous: usable.length > 1,
+      message: usable.length > 1
+        ? 'Several numeric columns. Using "' + pick.header + '".'
+        : ''};
+  }
+  const any = columns.find(c => c.numeric > 0);
+  return {index: any ? any.index : 0, ambiguous: false,
+    message: any ? 'Numeric columns look like IDs. Using "' + any.header + '".' : ''};
+}
+
+function headerAt(rows, hasHeader, index) {
+  if (!hasHeader) return 'Column ' + (index + 1);
+  const cell = rows[0]?.[index];
+  return cell == null || cell === '' ? 'Column ' + (index + 1) : String(cell);
+}
+
+// One-line note of the columns in use after import. nameCols are 0-based indexes, as from pickPersonColumns.
+export function columnUseNote({rows, hasHeader, scoreCol, nameCols = [], columnCount}) {
+  const score = 'Score = "' + headerAt(rows, hasHeader, scoreCol) + '"';
+  const width = columnCount ?? rows.reduce((n, row) => Math.max(n, row.length), 0);
+  if (width <= 1) return 'Using columns: ' + score + ' (only column)';
+  const names = (nameCols || []).map(j => headerAt(rows, hasHeader, j));
+  const name = names.length ? 'Name = "' + names.join('" + "') + '"' : 'Name: none';
+  return 'Using columns: ' + name + ', ' + score;
+}
+
+// Columns whose numeric cells are mostly formatted as percent in an Excel sheet.
+export function percentColumns(sheet, XLSX) {
+  if (!sheet['!ref']) return [];
+  const range = XLSX.utils.decode_range(sheet['!ref']);
+  const found = [];
+  for (let c = range.s.c; c <= range.e.c; c++) {
+    let numbers = 0, percents = 0;
+    for (let r = range.s.r; r <= range.e.r; r++) {
+      const cell = sheet[XLSX.utils.encode_cell({r, c})];
+      if (cell && cell.t === 'n') {
+        numbers++;
+        if (/%\s*$/.test(cell.w ?? '') || /%/.test(cell.z ?? '')) percents++;
+      }
+    }
+    if (percents > 0 && percents >= numbers / 2) found.push(c - range.s.c);
+  }
+  return found;
+}
+
+// Plain-language notes about what the importer did. kind is 'warn' or 'info'.
+export function importNotes(parsed, {workbook = false, hint = '', columnName = ''} = {}) {
+  const notes = [];
+  const add = (kind, text) => notes.push({kind, text});
+  if (hint) add('warn', hint);
+  if (parsed.blank || parsed.invalid) {
+    const where = parsed.badRows.length ? ' (rows ' + parsed.badRows.join(', ') + ')' : '';
+    add('warn', 'Left out ' + parsed.blank + ' blank and ' + parsed.invalid + ' non-numeric' + where + '.');
+  }
+  if (parsed.fractionLike && !parsed.scaledFractions) add('warn', 'Scores in "' + columnName +
+    '" are 0 to 1 (0.85 = 85%). Tick “Treat 0–1 as %” if that’s right.');
+  if (parsed.scaledFractions) add('info', 'Multiplied scores by 100.');
+  if (parsed.percentSigns) add('info', 'Read “85%” as 85.');
+  if (parsed.excelPercent) add('info', 'Excel percents: 0.85 is 85.');
+  if (parsed.decimal === ',') add('info', 'Decimal comma (85,5 = 85.5).');
+  return notes;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Plain-language results.
+// ---------------------------------------------------------------------------------------------
+
+// One decimal place at most, no trailing zero: 12, 20.7, 15.3.
+export function percentLabel(share) {
+  if (!Number.isFinite(share)) return '';
+  if (share > 0 && share < 0.05) return '<0.1';
+  return Number(share.toFixed(1)).toLocaleString(undefined, {maximumFractionDigits: 1});
+}
+
+export const studentCount = count => count.toLocaleString() + (count === 1 ? ' student' : ' students');
+
+// One sentence per grade, highest grade first, e.g. "18 students (12%) scored 49 to 57."
+// bins are ascending (lowest grade first) with {count, min, max}. outside(j, count) flags counts that
+// break the teacher's limits.
+export function resultLines({labels, bins, total, format, outside = () => false, highFirst = true}) {
+  const lines = bins.map((bin, j) => {
+    const range = bin.min === bin.max ? 'scored ' + format(bin.min) : 'scored ' + format(bin.min) + ' to ' + format(bin.max);
+    return {label: labels[j], index: j, outside: !!outside(j, bin.count),
+      text: studentCount(bin.count) + ' (' + percentLabel(bin.count / total * 100) + '%) ' + range + '.'};
+  });
+  return highFirst ? lines.slice().reverse() : lines;
+}
+
+export const MOTION_MS = 220;
+export function motionEase(t) {
+  const u = Math.min(1, Math.max(0, t));
+  return 1 - (1 - u) ** 3;
+}
+export function allowMotion() {
+  return typeof matchMedia === 'function' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+// 100 × (1 − within-grade SSE / total SSE). Null if there is no variation or the figure is undefined.
+export function varianceRetained(sse, total) {
+  if (!(total > 0) || !Number.isFinite(total) || !Number.isFinite(sse) || sse < 0) return null;
+  const fraction = sse / total;
+  return fraction > 1 + 1e-10 ? null : 100 * Math.max(0, 1 - fraction);
+}
+
+// Smallest 4-decimal percent that still converts to a minimum of exactly one student.
+export function minPercentForOne(n) {
+  if (!(n >= 1)) return 0;
+  return Math.floor(1000000 / n) / 10000;
+}
+
+export function clearLimitBounds({units, n}) {
+  if (units === 'count') return {min: '1', max: String(n)};
+  return {min: String(minPercentForOne(n)), max: '100'};
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grade count changes and presets. Rows are {label, min, max} with string bounds, lowest grade first.
+// ---------------------------------------------------------------------------------------------
+
+export const LABEL_POOL = ['F', 'D−', 'D', 'D+', 'C−', 'C', 'C+', 'B−', 'B', 'B+', 'A−', 'A', 'A+', 'A++', 'A+++'];
+
+export function defaultLabels(k) {
+  if (k === 5) return ['F', 'D', 'C', 'B', 'A'];
+  if (k === 1) return ['A'];
+  return Array.from({length: k}, (_, j) => LABEL_POOL[Math.round(j * Math.max(11, k - 1) / (k - 1))]);
+}
+
+// Limits are percent of the class: [min, max] per grade, lowest grade first. Each set is loose enough to
+// be met by a typical class, and the minimums add to well under 100 while the maximums add to over 100.
+export const PRESETS = {
+  letter: {name: 'Letter grades (A–F)', labels: ['F', 'D', 'C', 'B', 'A'],
+    limits: [[5, 13], [12, 21], [24, 34], [24, 34], [12, 23]]},
+  plusminus: {name: 'Plus and minus (A to F)', labels: ['F', 'D−', 'D', 'D+', 'C−', 'C', 'C+', 'B−', 'B', 'B+', 'A−', 'A'],
+    limits: [[1, 8], [1, 5], [1, 6], [1, 6], [2, 8], [3, 12], [3, 12], [3, 12], [4, 14], [3, 12], [3, 12], [2, 14]]},
+  passfail: {name: 'Pass or fail', labels: ['Fail', 'Pass'], limits: [[0, 25], [75, 100]]},
+};
+
+export const presetRows = key => PRESETS[key].labels.map((label, j) =>
+  ({label, min: String(PRESETS[key].limits[j][0]), max: String(PRESETS[key].limits[j][1])}));
+
+// Built-in limits are defined as percents of the class. This converts them to whole-student
+// counts the same way the policy parser does, so a preset means the same thing in Count.
+export function percentBoundsToCounts(min, max, n) {
+  const l = Math.round(Number(min) * 10000);
+  const u = Math.round(Number(max) * 10000);
+  const lo = Math.max(1, Math.ceil(n * l / 1000000));
+  const hi = Math.max(lo, Math.floor(n * u / 1000000));
+  return {min: String(lo), max: String(hi)};
+}
+
+export function presetRowsInUnits(key, units, n) {
+  const rows = presetRows(key);
+  if (units !== 'count' || !(n >= 1)) return rows.map(r => ({...r}));
+  return rows.map(r => ({label: r.label, ...percentBoundsToCounts(r.min, r.max, n)}));
+}
+
+export const SAVED_PRESET_PREFIX = 'saved:';
+export const isBuiltinPresetKey = key => Object.prototype.hasOwnProperty.call(PRESETS, key);
+export const isSavedPresetKey = key => typeof key === 'string' && key.startsWith(SAVED_PRESET_PREFIX);
+
+export function policyRowsEqual(a, b) {
+  return Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+    a.every((r, j) => r.label === b[j].label && Number(r.min) === Number(b[j].min) && Number(r.max) === Number(b[j].max));
+}
+
+// Trim, collapse spaces, cap at 40 characters. Empty after trim becomes ''.
+export function normalizePresetName(name) {
+  return String(name ?? '').trim().replace(/\s+/g, ' ').slice(0, 40);
+}
+
+export function sanitizePolicyRows(rows) {
+  if (!Array.isArray(rows) || rows.length < 1 || rows.length > 15) return null;
+  const out = [];
+  const seen = new Set();
+  for (const row of rows) {
+    if (!row || typeof row.label !== 'string' || typeof row.min !== 'string' || typeof row.max !== 'string') return null;
+    const label = row.label.trim();
+    if (!label || label.length > 12 || seen.has(label) || !Number.isFinite(Number(row.min)) || !Number.isFinite(Number(row.max)))
+      return null;
+    seen.add(label);
+    out.push({label, min: String(row.min), max: String(row.max)});
+  }
+  return out;
+}
+
+function presetSlug(name) {
+  const slug = normalizePresetName(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
+  return slug || 'preset';
+}
+
+export function parseSavedPreset(item) {
+  if (!item || typeof item !== 'object') return null;
+  const name = normalizePresetName(item.name);
+  const rows = sanitizePolicyRows(item.rows);
+  if (!name || !rows) return null;
+  const units = item.units === 'count' ? 'count' : 'percent';
+  let id = typeof item.id === 'string' && isSavedPresetKey(item.id) ? item.id : SAVED_PRESET_PREFIX + presetSlug(name);
+  if (isBuiltinPresetKey(id)) return null;
+  return {id, name, units, rows: rows.map(r => ({...r}))};
+}
+
+// Accepts either an array or {presets: [...]}. Drops junk, duplicate ids, and duplicate names.
+export function parseSavedPresets(raw) {
+  const list = Array.isArray(raw) ? raw : (raw && Array.isArray(raw.presets) ? raw.presets : []);
+  const out = [];
+  const ids = new Set(), names = new Set();
+  for (const item of list) {
+    const parsed = parseSavedPreset(item);
+    if (!parsed || ids.has(parsed.id) || names.has(parsed.name.toLowerCase())) continue;
+    ids.add(parsed.id);
+    names.add(parsed.name.toLowerCase());
+    out.push(parsed);
+  }
+  return out;
+}
+
+export function findSavedPresetByName(saved, name) {
+  const needle = normalizePresetName(name).toLowerCase();
+  return needle ? saved.find(p => p.name.toLowerCase() === needle) ?? null : null;
+}
+
+// Insert or replace by id / case-insensitive name. Never writes a built-in key.
+export function upsertSavedPreset(saved, {name, rows, units, id} = {}) {
+  const cleanName = normalizePresetName(name);
+  if (!cleanName) return {error: 'name', saved};
+  const cleanRows = sanitizePolicyRows(rows);
+  if (!cleanRows) return {error: 'rows', saved};
+  const u = units === 'count' ? 'count' : 'percent';
+  const list = Array.isArray(saved) ? saved : [];
+  const existing = (id && list.find(p => p.id === id)) || findSavedPresetByName(list, cleanName);
+  if (existing) {
+    return {saved: list.map(p => p.id === existing.id
+      ? {id: existing.id, name: cleanName, units: u, rows: cleanRows.map(r => ({...r}))} : p),
+      id: existing.id, overwritten: true};
+  }
+  let newId = SAVED_PRESET_PREFIX + presetSlug(cleanName);
+  if (isBuiltinPresetKey(newId) || list.some(p => p.id === newId))
+    newId = SAVED_PRESET_PREFIX + presetSlug(cleanName) + '-' + Date.now().toString(36);
+  return {saved: [...list, {id: newId, name: cleanName, units: u, rows: cleanRows.map(r => ({...r}))}],
+    id: newId, overwritten: false};
+}
+
+export function deleteSavedPreset(saved, id) {
+  const list = Array.isArray(saved) ? saved : [];
+  if (!isSavedPresetKey(id) || isBuiltinPresetKey(id)) return {error: 'builtin', saved: list};
+  return {saved: list.filter(p => p.id !== id), id};
+}
+
+export function applyPreset(key, saved = [], {n} = {}) {
+  if (!key) return null;
+  if (isBuiltinPresetKey(key)) return {rows: presetRowsInUnits(key, 'count', n), units: 'count'};
+  const found = saved.find(p => p.id === key);
+  return found ? {rows: found.rows.map(r => ({...r})), units: found.units} : null;
+}
+
+// The preset whose labels and limits exactly match rows (so the menu can show it), or ''.
+// Built-ins win over a saved copy of the same policy. `units` is used when matching saved presets.
+// When units is count and n is known, the count form of a built-in still matches that preset.
+export function matchPreset(rows, saved = [], units, n) {
+  const builtin = Object.keys(PRESETS).find(key =>
+    policyRowsEqual(presetRows(key), rows) ||
+    (units === 'count' && n >= 1 && policyRowsEqual(presetRowsInUnits(key, 'count', n), rows)));
+  if (builtin) return builtin;
+  const u = units === 'count' ? 'count' : 'percent';
+  const found = saved.find(p => policyRowsEqual(p.rows, rows) && p.units === u);
+  return found ? found.id : '';
+}
+
+// Changes the number of grades while keeping the teacher's limits. Old rows are stretched or squeezed
+// along the grade scale; because each grade now covers a different share of the class, bounds are scaled
+// by oldCount/newCount. Minimums round down and maximums round up so a workable policy stays workable.
+export function resizeRows(rows, k, {units = 'percent', n = 50000} = {}) {
+  const old = rows.length;
+  if (k === old) return rows.map(r => ({...r}));
+  const percent = units === 'percent';
+  const total = percent ? 100 : n;
+  const full = {min: percent ? '0' : '1', max: String(total)};
+  const labelsAreDefault = rows.every((r, j) => r.label === defaultLabels(old)[j]);
+  const fallback = defaultLabels(k);
+  const used = new Set();
+  const labels = Array.from({length: k}, (_, j) => {
+    const pos = k === 1 ? 0 : Math.round(j * (old - 1) / (k - 1));
+    let label = labelsAreDefault ? fallback[j] : rows[pos].label;
+    if (used.has(label)) label = fallback[j];
+    if (used.has(label)) label = 'Grade ' + (j + 1);
+    used.add(label);
+    return label;
+  });
+  if (k === 1) return [{label: labels[0], ...full}];
+  const bound = (key, j) => {
+    const pos = j * (old - 1) / (k - 1);
+    const a = Number(rows[Math.floor(pos)][key]), b = Number(rows[Math.ceil(pos)][key]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+    // A bound that already imposes nothing (0 or the whole class) keeps imposing nothing.
+    const open = v => key === 'max' ? v >= total : v <= (percent ? 0 : 1);
+    if (open(a) && open(b)) return key === 'max' ? total : (percent ? 0 : 1);
+    return (a + (b - a) * (pos - Math.floor(pos))) * old / k;
+  };
+  const mins = [], maxes = [];
+  for (let j = 0; j < k; j++) {
+    const lo = bound('min', j), hi = bound('max', j);
+    if (lo === null || hi === null) { mins.push(Number(full.min)); maxes.push(total); continue; }
+    mins.push(percent ? Math.floor(lo * 10 + 1e-9) / 10 : Math.max(1, Math.floor(lo + 1e-9)));
+    maxes.push(Math.min(total, percent ? Math.ceil(hi * 10 - 1e-9) / 10 : Math.ceil(hi - 1e-9)));
+    if (maxes[j] < mins[j]) maxes[j] = mins[j];
+  }
+  // Keep a workable policy workable: minimums must fit in the class and maximums must cover it.
+  const sum = list => list.reduce((x, y) => x + y, 0);
+  const wasWorkable = sum(rows.map(r => Number(r.max))) >= total && sum(rows.map(r => Number(r.min))) <= total;
+  if (wasWorkable) {
+    for (let pass = 0; pass < 4 && sum(mins) > total; pass++) {
+      const scale = total / sum(mins);
+      mins.forEach((m, j) => { mins[j] = percent ? Math.floor(m * scale * 10) / 10 : Math.max(1, Math.floor(m * scale)); });
+    }
+    for (let pass = 0; pass < 4 && sum(maxes) < total; pass++) {
+      const scale = total / sum(maxes);
+      maxes.forEach((m, j) => { maxes[j] = Math.min(total, percent ? Math.ceil(m * scale * 10) / 10 : Math.ceil(m * scale)); });
+    }
+  }
+  const text = value => String(Math.round(value * 10) / 10);
+  return labels.map((label, j) => ({label, min: text(mins[j]), max: text(Math.max(mins[j], maxes[j]))}));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Students nearest each boundary.
+// ---------------------------------------------------------------------------------------------
+
+// Finds the columns that identify a student: a name (or first and last name) and an ID as a fallback.
+export function pickPersonColumns(rows, hasHeader, scoreCol = -1) {
+  if (!hasHeader) return {nameCols: [], idCol: -1};
+  const heads = (rows[0] || []).map(normalizeHeader);
+  const find = pattern => heads.findIndex((h, i) => i !== scoreCol && pattern.test(h));
+  let nameCols = [];
+  const full = find(/^(?:student |full |learner |pupil )?name$/);
+  if (full >= 0) nameCols = [full];
+  else {
+    const given = find(/^(?:first|given|forename)(?: name)?$/);
+    const family = find(/^(?:last|family|surname)(?: name)?$/);
+    if (given >= 0 && family >= 0) nameCols = [given, family];
+    else if (given >= 0 || family >= 0) nameCols = [Math.max(given, family)];
+    else {
+      const loose = find(/name|^student$|^learner$/);
+      if (loose >= 0 && !ID_LIKE.test(heads[loose])) nameCols = [loose];
+    }
+  }
+  return {nameCols, idCol: find(/^(?:student |learner )?(?:id|number|no|roll no|roll number)$|(?:^| )id(?: |$)/)};
+}
+
+export function studentLabel(row, {nameCols, idCol}) {
+  const text = nameCols.map(j => row[j]).filter(v => v != null && String(v).trim() !== '').map(v => String(v).trim()).join(' ');
+  if (text) return text;
+  const id = idCol >= 0 ? row[idCol] : null;
+  return id != null && String(id).trim() !== '' ? 'ID ' + String(id).trim() : '';
+}
+
+// For every boundary (cuts has the two ends plus one entry per boundary), the students with the highest
+// score in the lower grade and the lowest score in the upper grade. studentsAt(score) returns the
+// accepted records {row, score, who?} with exactly that score.
+export function nearCuts({values, cuts, labels, studentsAt, limit = 3}) {
+  if (!cuts) return [];
+  const side = score => {
+    const list = studentsAt(score);
+    const names = list.map(r => r.who).filter(Boolean);
+    return {score, count: list.length, names: names.slice(0, limit), more: Math.max(0, names.length - limit)};
+  };
+  const items = [];
+  for (let j = 1; j < cuts.length - 1; j++)
+    items.push({lower: labels[j - 1], upper: labels[j], below: side(values[cuts[j] - 1]), above: side(values[cuts[j]])});
+  return items;
+}
+
+export function nearText(side, format) {
+  const head = studentCount(side.count) + ' at ' + format(side.score);
+  if (!side.names.length) return head;
+  return head + ': ' + side.names.join('; ') + (side.more ? '; and ' + side.more + ' more' : '');
+}
+
+
+// Join student names for a histogram bar popup. Middle dots, not commas, so
+// imported "Last, First" names stay readable.
+export function joinBarNames(names, limit = 15) {
+  const shown = names.slice(0, limit);
+  const more = names.length - shown.length;
+  return shown.join(' · ') + (more ? ' · +' + more + ' more' : '');
+}
+
+// Built-in Example class: 150 scores in a fixed order, with fictional names and IDs.
+// Score values and order stay exactly as originally generated so fits do not change.
+// Every first name and every last name is unique (short, diverse, made-up pairings).
+export const EXAMPLE_GIVEN = [
+  'Kofi', 'Juma', 'Omar', 'Anika', 'Bao', 'Linh', 'Mateo', 'Luca', 'Ben', 'Daria',
+  'Lars', 'Esra', 'Yael', 'Cian', 'Reza', 'Ama', 'Asha', 'Noor', 'Arjun', 'Keiko',
+  'Minh', 'Elena', 'Sofia', 'Ella', 'Viktor', 'Freya', 'Deniz', 'Ari', 'Maeve', 'Nima',
+  'Esi', 'Desta', 'Samir', 'Priya', 'Haru', 'Trang', 'Rafael', 'Giulia', 'Owen', 'Pavel',
+  'Nils', 'Cenk', 'Tamar', 'Eoin', 'Omid', 'Kojo', 'Imani', 'Farid', 'Rohan', 'Xin',
+  'Duc', 'Paulo', 'Bruno', 'Jack', 'Anya', 'Kaja', 'Ayla', 'Eden', 'Fiona', 'Ramin',
+  'Yaw', 'Ayan', 'Leila', 'Meera', 'Wei', 'Tuan', 'Ivy', 'Clara', 'Leah', 'Marek',
+  'Sigrid', 'Emre', 'Gil', 'Rhys', 'Sina', 'Abena', 'Sifa', 'Amir', 'Kabir', 'Mei',
+  'Niran', 'Fabio', 'Lucia', 'Noah', 'Lena', 'Maja', 'Elif', 'Maya', 'Aoife', 'Bahar',
+  'Chike', 'Lulit', 'Nabil', 'Diya', 'Yuki', 'Siti', 'Marco', 'Rosa', 'Miles', 'Petra',
+  'Stig', 'Derya', 'Shira', 'Liam', 'Laleh', 'Ngozi', 'Abeba', 'Rami', 'Neel', 'Tao',
+  'Putri', 'Ines', 'Nina', 'Ruby', 'Igor', 'Liv', 'Erol', 'Levi', 'Nora', 'Shirin',
+  'Tunde', 'Zene', 'Dina', 'Amit', 'Ling', 'Budi', 'Hugo', 'Enzo', 'Cole', 'Vera',
+  'Espen', 'Baran', 'Ora', 'Sean', 'Maryam', 'Amara', 'Saba', 'Tariq', 'Nisha', 'Akira',
+  'Dara', 'Astrid', 'Elisa', 'Diego', 'Anton', 'Carla', 'Can', 'Amos', 'Moira', 'Parisa'
+];
+export const EXAMPLE_FAMILY = [
+  'Nilsen', 'Gupta', 'Vogel', 'Iqbal', 'Rocha', 'Abdi', 'Duarte', 'Mensah', 'Phan', 'Ryan',
+  'Yoon', 'Yildiz', 'Endo', 'Orlov', 'Lin', 'Lund', 'Iyer', 'Dupont', 'Hakim', 'Mendes',
+  'Mwangi', 'Alvarez', 'Diallo', 'Tran', 'Kelly', 'Choi', 'Kaya', 'Kato', 'Ivanov', 'Yang',
+  'Berg', 'Das', 'Braun', 'Osman', 'Nunes', 'Mutua', 'Lopez', 'Eze', 'Ngo', 'Duffy',
+  'Baek', 'Nouri', 'Sato', 'Petrov', 'Wang', 'Hansen', 'Kaur', 'Weber', 'Abbas', 'Melo',
+  'Otieno', 'Rojas', 'Diop', 'Dang', 'Doyle', 'Shin', 'Aydin', 'Aoki', 'Kovac', 'Zhao',
+  'Bakke', 'Nair', 'Dubois', 'Rahman', 'Silva', 'Tesfaye', 'Costa', 'Okafor', 'Pham', 'Walsh',
+  'Seo', 'Celik', 'Saito', 'Volkov', 'Huang', 'Holm', 'Mehta', 'Meier', 'Saleh', 'Dias',
+  'Girma', 'Perez', 'Asante', 'Dinh', 'Nolan', 'Park', 'Demir', 'Tanaka', 'Novak', 'Zhang',
+  'Jensen', 'Reddy', 'Becker', 'Haddad', 'Lima', 'Kiprop', 'Reyes', 'Kamara', 'Trinh', 'Quinn',
+  'Bae', 'Arslan', 'Goto', 'Nowak', 'Cheng', 'Haugen', 'Patel', 'Moreau', 'Hassani', 'Santos',
+  'Bekele', 'Vargas', 'Osei', 'Hoang', 'Byrne', 'Kang', 'Sahin', 'Mori', 'Kozlov', 'Zhou',
+  'Dahl', 'Joshi', 'Huber', 'Rashid', 'Vieira', 'Ndlovu', 'Gomez', 'Okoye', 'Nguyen', 'Murphy',
+  'Kim', 'Yilmaz', 'Ito', 'Popov', 'Liu', 'Olsen', 'Sharma', 'Klein', 'Khalil', 'Pinto',
+  'Okoth', 'Diaz', 'Okoro', 'Bui', 'Foley', 'Ahn', 'Moradi', 'Ikeda', 'Urban', 'Chen'
+];
+
+export function exampleScores() {
+  const groups = [[53, 18, 4], [64, 24, 5], [73, 24, 5], [83, 47, 5], [93, 37, 5]];
+  return groups.flatMap(([center, count, spread]) =>
+    Array.from({length: count}, (_, i) => center + (i * 7 % (2 * spread + 1)) - spread));
+}
+
+export function exampleStudents() {
+  return exampleScores().map((_, i) => ({
+    name: EXAMPLE_GIVEN[i] + ' ' + EXAMPLE_FAMILY[i],
+    id: String(1001 + i)
+  }));
+}
+
+export function exampleGradebook() {
+  const scores = exampleScores();
+  const people = exampleStudents();
+  return {
+    name: 'Example class',
+    rows: [['Name', 'Student ID', 'Score'], ...people.map((p, i) => [p.name, p.id, scores[i]])],
+    records: scores.map((score, i) => ({row: i + 2, score, who: people[i].name}))
+  };
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Grade colors. The default is a single muted slate-teal (from the #15313A header), interpolated
+// as shades: top grade darkest, bottom grade lightest. Other single-hue palettes: Gray, Indigo,
+// Sage, and Sand. Multi-color ramps: green→red Grade colors, and a muted viridis-like ramp
+// (top darkest, colorblind-friendly). Index 0 is the lowest grade.
+// ---------------------------------------------------------------------------------------------
+
+export const DEFAULT_PALETTE = 'teal';
+export const GRADE_SPECTRUM = ['#1F8A5B', '#1A7A8A', '#C49A1A', '#D1651A', '#C03C35'];
+// Muted viridis-like stops, top/darkest first. Gold is muted so bars stay calm and inks stay AA.
+export const VIRIDIS_SPECTRUM = ['#3C2C5C', '#3A5B86', '#2D847C', '#6A9A4E', '#C2B05A'];
+// Dark-mode surfaces and slightly lifted ramps so bars stay visible on charcoal paper.
+export const DARK_SURFACE = '#1A252B';
+export const GRADE_SPECTRUM_DARK = ['#3CB87A', '#3A9EAE', '#D4B44A', '#E0853A', '#D45A54'];
+export const VIRIDIS_SPECTRUM_DARK = ['#6B5B94', '#5A7AAD', '#3DA89E', '#86B862', '#D4C56A'];
+export const PALETTES = {
+  teal:    {id: 'teal',    name: 'Teal shades',   kind: 'shade', hue: 196, sat: [0.32, 0.22], light: [0.32, 0.68], darkLight: [0.50, 0.80]},
+  gray:    {id: 'gray',    name: 'Gray',          kind: 'shade', hue: 210, sat: [0.04, 0.03], light: [0.34, 0.72], darkLight: [0.52, 0.82]},
+  indigo:  {id: 'indigo',  name: 'Indigo shades', kind: 'shade', hue: 246, sat: [0.28, 0.20], light: [0.36, 0.70], darkLight: [0.52, 0.80]},
+  sage:    {id: 'sage',    name: 'Sage shades',   kind: 'shade', hue: 145, sat: [0.28, 0.20], light: [0.34, 0.68], darkLight: [0.50, 0.80]},
+  sand:    {id: 'sand',    name: 'Sand shades',   kind: 'shade', hue: 32,  sat: [0.28, 0.18], light: [0.40, 0.70], darkLight: [0.54, 0.82]},
+  grade:   {id: 'grade',   name: 'Grade colors',  kind: 'ramp',  stops: GRADE_SPECTRUM, darkStops: GRADE_SPECTRUM_DARK},
+  viridis: {id: 'viridis', name: 'Viridis',       kind: 'ramp',  stops: VIRIDIS_SPECTRUM, darkStops: VIRIDIS_SPECTRUM_DARK}
+};
+export const PALETTE_ROWS = {
+  single: ['teal', 'gray', 'indigo', 'sage', 'sand'],
+  multi: ['grade', 'viridis']
+};
+export const PALETTE_IDS = [...PALETTE_ROWS.single, ...PALETTE_ROWS.multi];
+
+export function resolvePalette(id) {
+  return PALETTES[id] || PALETTES[DEFAULT_PALETTE];
+}
+
+const hexToRgb = hex => {
+  const n = parseInt(String(hex).replace('#', ''), 16);
+  return [n >> 16 & 255, n >> 8 & 255, n & 255];
+};
+const rgbToHex = rgb => '#' + rgb.map(v => Math.round(Math.min(255, Math.max(0, v)))
+  .toString(16).padStart(2, '0')).join('').toUpperCase();
+const mixRgb = (a, b, t) => [0, 1, 2].map(i => a[i] + (b[i] - a[i]) * t);
+const darkenRgb = (rgb, amount) => rgb.map(v => v * (1 - amount));
+
+function hslToRgb(h, s, l) {
+  h = ((h % 360) + 360) % 360 / 360;
+  if (s <= 0) return [l * 255, l * 255, l * 255];
+  const hue2rgb = (p, q, t) => {
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+  const p = 2 * l - q;
+  return [hue2rgb(p, q, h + 1 / 3), hue2rgb(p, q, h), hue2rgb(p, q, h - 1 / 3)].map(v => v * 255);
+}
+
+function shadeRgb(spec, t, light = spec.light) {
+  const s = spec.sat[0] + (spec.sat[1] - spec.sat[0]) * t;
+  const l = light[0] + (light[1] - light[0]) * t;
+  return hslToRgb(spec.hue, s, l);
+}
+
+function rampRgb(stops, t) {
+  const list = stops.map(hexToRgb);
+  if (t <= 0) return list[0].slice();
+  if (t >= 1) return list[list.length - 1].slice();
+  const scaled = t * (list.length - 1);
+  const i = Math.min(list.length - 2, Math.floor(scaled));
+  return mixRgb(list[i], list[i + 1], scaled - i);
+}
+
+const srgbToLin = c => { c = c / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; };
+
+export function relativeLuminance(hex) {
+  const [r, g, b] = hexToRgb(hex);
+  return 0.2126 * srgbToLin(r) + 0.7152 * srgbToLin(g) + 0.0722 * srgbToLin(b);
+}
+
+export function contrastRatio(a, b) {
+  const l1 = relativeLuminance(a), l2 = relativeLuminance(b);
+  const hi = Math.max(l1, l2), lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function inkFor(wash, barRgb) {
+  let amount = 0.42;
+  for (let n = 0; n < 14; n++) {
+    const hex = rgbToHex(darkenRgb(barRgb, amount));
+    if (contrastRatio(hex, wash) >= 4.55 && contrastRatio(hex, '#FFFFFF') >= 4.55) return hex;
+    amount = Math.min(0.92, amount + 0.08);
+  }
+  return '#15313A';
+}
+
+function inkForDark(wash, barRgb) {
+  let t = 0.58;
+  for (let n = 0; n < 16; n++) {
+    const hex = rgbToHex(mixRgb(barRgb, [255, 255, 255], t));
+    if (contrastRatio(hex, wash) >= 4.55) return hex;
+    t = Math.min(0.97, t + 0.07);
+  }
+  return '#F4FBFA';
+}
+
+export function mixHex(a, b, t) {
+  return rgbToHex(mixRgb(hexToRgb(a), hexToRgb(b), t));
+}
+
+export function paletteAppearance() {
+  try {
+    return document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+// One entry per grade, lowest grade first. {bar, wash, ink, line} are uppercase #RRGGBB.
+// appearance is 'light' or 'dark'. The Share card always uses light palettes.
+export function gradePalette(count, scheme = DEFAULT_PALETTE, appearance = 'light') {
+  const spec = resolvePalette(scheme);
+  const n = Math.max(1, Math.trunc(Number(count)) || 1);
+  const dark = appearance === 'dark';
+  const washMix = dark ? (spec.kind === 'ramp' ? 0.78 : 0.80) : (spec.kind === 'ramp' ? 0.88 : 0.90);
+  const paperRgb = dark ? hexToRgb(DARK_SURFACE) : [255, 255, 255];
+  return Array.from({length: n}, (_, index) => {
+    const t = n === 1 ? 0.5 : (n - 1 - index) / (n - 1);
+    const barRgb = spec.kind === 'ramp'
+      ? rampRgb(dark && spec.darkStops ? spec.darkStops : spec.stops, t)
+      : shadeRgb(spec, t, dark && spec.darkLight ? spec.darkLight : spec.light);
+    const bar = rgbToHex(barRgb);
+    const wash = rgbToHex(mixRgb(barRgb, paperRgb, washMix));
+    const ink = dark ? inkForDark(wash, barRgb)
+      : (spec.kind === 'ramp' ? inkFor(wash, barRgb)
+        : (contrastRatio('#15313A', wash) >= 4.55 ? '#15313A' : inkFor(wash, barRgb)));
+    const line = dark ? rgbToHex(mixRgb(barRgb, [255, 255, 255], 0.35))
+      : rgbToHex(darkenRgb(barRgb, 0.22));
+    return {bar, wash, ink, line};
+  });
+}
+
+// Default (teal) letter-grade bars, top/dark to bottom/light, for docs and tests.
+export const GRADE_RAMP = gradePalette(5, 'teal').map(s => s.bar).reverse();

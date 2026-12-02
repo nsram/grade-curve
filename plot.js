@@ -1,0 +1,562 @@
+import { joinBarNames, gradePalette, paletteAppearance, DEFAULT_PALETTE, mixHex, MOTION_MS, motionEase, allowMotion } from './lib.js';
+
+function cssVar(name, fallback) {
+  try {
+    const value = getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    return value || fallback;
+  } catch {
+    return fallback;
+  }
+}
+function chartColors() {
+  return {
+    wash: cssVar('--chart-wash', '#f2f7f6'),
+    ink: cssVar('--chart-ink', '#25574e'),
+    bar: cssVar('--chart-bar', '#77A99F'),
+    outline: cssVar('--chart-outline', 'rgba(21,49,58,.35)'),
+    grid: cssVar('--chart-grid', '#dbe5e7'),
+    gridStrong: cssVar('--chart-grid-strong', '#96aeb1'),
+    axis: cssVar('--chart-axis', '#536973'),
+    ref: cssVar('--chart-ref', '#6750a1')
+  };
+}
+
+const LEFT = 43;
+const RIGHT = 15;
+const TOP = 19;
+const BOTTOM = 44;
+const maxLabels = 8;
+
+function lerp(a, b, t) { return a + (b - a) * t; }
+
+function lerpSwatch(a, b, t) {
+  if (!a || !b) return b || a;
+  return {
+    bar: mixHex(a.bar, b.bar, t),
+    wash: mixHex(a.wash, b.wash, t),
+    ink: mixHex(a.ink, b.ink, t),
+    line: mixHex(a.line, b.line, t)
+  };
+}
+
+function visualsDiffer(a, b) {
+  if (!a || !b) return !!b;
+  if (a.highFirst !== b.highFirst) return true;
+  if (!!a.cutT !== !!b.cutT || (a.cutT && a.cutT.length !== b.cutT.length)) return true;
+  if (a.cutT && b.cutT && a.cutT.some((t, i) => Math.abs(t - b.cutT[i]) > 1e-6)) return true;
+  if (a.palette.length !== b.palette.length) return true;
+  if (a.palette.some((s, i) => s.bar !== b.palette[i].bar)) return true;
+  if (!!a.referenceT !== !!b.referenceT || (a.referenceT && b.referenceT && (
+    a.referenceT.length !== b.referenceT.length ||
+    a.referenceT.some((t, i) => Math.abs(t - b.referenceT[i]) > 1e-6)
+  ))) return true;
+  return a.showReference !== b.showReference;
+}
+
+function interpolateVisual(from, to, e) {
+  const sameCuts = from.cutT && to.cutT && from.cutT.length === to.cutT.length;
+  const samePalette = from.palette.length === to.palette.length;
+  const sameRef = from.referenceT && to.referenceT && from.referenceT.length === to.referenceT.length;
+  return {
+    highFirst: to.highFirst,
+    poseFrom: from,
+    poseTo: to,
+    flipE: e,
+    cutT: sameCuts ? from.cutT.map((t, i) => lerp(t, to.cutT[i], e)) : to.cutT,
+    palette: samePalette ? to.palette.map((s, i) => lerpSwatch(from.palette[i], s, e)) : to.palette,
+    labels: to.labels,
+    showReference: to.showReference,
+    referenceT: sameRef ? from.referenceT.map((t, i) => lerp(t, to.referenceT[i], e)) : to.referenceT
+  };
+}
+
+export class ScorePlot {
+  constructor(host, canvas, handles, summary, onCut, options = {}) {
+    Object.assign(this, {host, canvas, handles, summary, onCut,
+      tip: options.tip, studentsAt: options.studentsAt || (() => [])});
+    this.highFirst = false;
+    this.scheme = DEFAULT_PALETTE;
+    this.hits = [];
+    this.openBar = null;
+    this.visual = null;
+    this.targetVisual = null;
+    this.motionRaf = 0;
+    new ResizeObserver(() => this.draw()).observe(host);
+    this.bindPointer();
+  }
+
+  set(dataset, cuts, reference, labels, showReference, highFirst) {
+    const datasetChanged = this.dataset !== dataset;
+    if (datasetChanged) {
+      this.dataset = dataset;
+      if (dataset) this.prepare();
+    }
+    this.cuts = cuts ? [...cuts] : null;
+    this.reference = reference;
+    this.labels = labels;
+    this.showReference = showReference;
+    if (this.highFirst !== !!highFirst) this.hideTip();
+    this.highFirst = !!highFirst;
+    this.host.dataset.highFirst = this.highFirst ? '1' : '0';
+    this.host.dataset.cuts = this.cuts ? this.cuts.join(',') : '';
+    this.host.dataset.reference = this.reference ? this.reference.join(',') : '';
+    this.host.dataset.palette = this.scheme || DEFAULT_PALETTE;
+    const target = this.snapshot();
+    if (target) this.host.dataset.gradeColors = target.palette.map(s => s.bar).join(',');
+    this.targetVisual = target;
+    this.syncHandles();
+
+    const from = this.visual;
+    const canAnimate = !this.drag && !datasetChanged && allowMotion() && from && target
+      && from.cutT && target.cutT && from.cutT.length === target.cutT.length
+      && from.palette.length === target.palette.length;
+    if (canAnimate && visualsDiffer(from, target)) {
+      this.fromVisual = from;
+      this.motionStart = performance.now();
+      if (!this.motionRaf) this.motionRaf = requestAnimationFrame(now => this.tickMotion(now));
+      this.host.dataset.animating = '1';
+    } else {
+      this.stopMotion();
+      this.visual = target;
+      this.draw();
+    }
+    this.describe();
+  }
+
+  snapshot() {
+    if (!this.dataset) return null;
+    return {
+      highFirst: this.highFirst ? 1 : 0,
+      cutT: this.cutTs(this.cuts),
+      palette: this.labels?.length ? gradePalette(this.labels.length, this.scheme, paletteAppearance()) : [],
+      labels: this.labels ? [...this.labels] : [],
+      showReference: !!this.showReference,
+      referenceT: this.cutTs(this.reference)
+    };
+  }
+
+  cutTs(cuts) {
+    if (!cuts || !this.gaps) return null;
+    return cuts.map((cut, i, arr) => {
+      if (i === 0) return 0;
+      if (i === arr.length - 1) return 1;
+      return this.gaps[cut];
+    });
+  }
+
+  stopMotion() {
+    if (this.motionRaf) {
+      cancelAnimationFrame(this.motionRaf);
+      this.motionRaf = 0;
+    }
+    this.host.dataset.animating = '0';
+  }
+
+  snapToTarget() {
+    this.stopMotion();
+    this.visual = this.targetVisual || this.snapshot();
+    this.draw();
+  }
+
+  tickMotion(now) {
+    this.motionRaf = 0;
+    if (this.drag || !this.fromVisual || !this.targetVisual) {
+      this.snapToTarget();
+      return;
+    }
+    const t = Math.min(1, (now - this.motionStart) / MOTION_MS);
+    this.visual = interpolateVisual(this.fromVisual, this.targetVisual, motionEase(t));
+    this.draw();
+    if (t < 1) {
+      this.host.dataset.animating = '1';
+      this.motionRaf = requestAnimationFrame(next => this.tickMotion(next));
+    } else {
+      this.visual = this.targetVisual;
+      this.host.dataset.animating = '0';
+      this.draw();
+    }
+  }
+
+  prepare() {
+    const {values, counts, n, d} = this.dataset;
+    const lo = values[0], hi = values[d-1];
+    const scale = Math.max(Math.abs(lo), Math.abs(hi)) || 1;
+    const scaledLo = lo / scale, scaledHi = hi / scale;
+    const directRange = hi - lo;
+    const normalized = values.map(v => d === 1 ? .5 : Number.isFinite(directRange)
+      ? (v - lo) / directRange : (v / scale - scaledLo) / (scaledHi - scaledLo));
+    this.gaps = normalized.map((x, j) => j ? (x + normalized[j-1])/2 : 0);
+    this.lo = lo;
+    this.hi = hi;
+    const bars = Math.max(8, Math.min(42, Math.ceil(Math.sqrt(n) * 2.4)));
+    this.frequency = new Array(bars).fill(0);
+    this.barValues = Array.from({length: bars}, () => []);
+    for (let j = 0; j < d; j++) {
+      const bin = Math.min(bars - 1, Math.max(0, Math.floor(normalized[j] * bars)));
+      this.frequency[bin] += counts[j+1] - counts[j];
+      this.barValues[bin].push(j);
+    }
+  }
+
+  xOf(t, width, highFirst = this.highFirst ? 1 : 0) {
+    return LEFT + (highFirst * (1 - t) + (1 - highFirst) * t) * (width - LEFT - RIGHT);
+  }
+
+  screenX(vis, t, width) {
+    // Only lerp screen positions when the axis direction is unchanged.
+    // A mirrored axis would otherwise collapse through the center.
+    if (vis?.poseFrom && vis.poseFrom.highFirst === vis.poseTo.highFirst) {
+      const a = this.screenX(vis.poseFrom, t, width);
+      const b = this.screenX(vis.poseTo, t, width);
+      return a + (b - a) * vis.flipE;
+    }
+    const pose = vis?.poseFrom && vis.poseFrom.highFirst !== vis.poseTo.highFirst
+      ? (vis.flipE >= 0.5 ? vis.poseTo : vis.poseFrom)
+      : vis;
+    return this.xOf(t, width, pose ? pose.highFirst : (this.highFirst ? 1 : 0));
+  }
+
+  barX(vis, lowX, highX) {
+    if (vis?.poseFrom && vis.poseFrom.highFirst === vis.poseTo.highFirst) {
+      const a = this.barX(vis.poseFrom, lowX, highX);
+      const b = this.barX(vis.poseTo, lowX, highX);
+      return a + (b - a) * vis.flipE;
+    }
+    const pose = vis?.poseFrom && vis.poseFrom.highFirst !== vis.poseTo.highFirst
+      ? (vis.flipE >= 0.5 ? vis.poseTo : vis.poseFrom)
+      : vis;
+    return pose && pose.highFirst > 0.5 ? highX : lowX;
+  }
+
+  flipping(vis) {
+    return !!(vis?.poseFrom && vis.poseFrom.highFirst !== vis.poseTo.highFirst);
+  }
+
+  scoreT(clientX) {
+    const box = this.host.getBoundingClientRect();
+    const u = (clientX - box.left - LEFT) / (box.width - LEFT - RIGHT);
+    const clamped = Math.min(1, Math.max(0, u));
+    return this.highFirst ? 1 - clamped : clamped;
+  }
+
+  // Arrow/Home/End move the handle in the direction they point on screen.
+  step(key) {
+    const left = this.highFirst ? 1 : -1;
+    if (key === 'ArrowLeft' || key === 'ArrowDown') return left;
+    if (key === 'ArrowRight' || key === 'ArrowUp') return -left;
+    return 0;
+  }
+
+  syncHandles() {
+    const count = this.cuts ? this.cuts.length - 2 : 0;
+    if (this.handles.children.length === count) return;
+    this.handles.replaceChildren(...Array.from({length:count}, (_, i) => {
+      const j = i+1;
+      const handle = document.createElement('button');
+      handle.className = 'handle';
+      handle.type = 'button';
+      handle.setAttribute('role', 'slider');
+      handle.addEventListener('keydown', event => {
+        let value;
+        const delta = this.step(event.key);
+        if (delta) value = this.cuts[j] + delta;
+        else if (event.key === 'Home') value = this.highFirst ? this.cuts[j + 1] - 1 : this.cuts[j - 1] + 1;
+        else if (event.key === 'End') value = this.highFirst ? this.cuts[j - 1] + 1 : this.cuts[j + 1] - 1;
+        else return;
+        event.preventDefault();
+        this.move(j, value);
+        this.onCut([...this.cuts]);
+      });
+      handle.addEventListener('pointerdown', event => {
+        if (event.button !== 0) return;
+        this.hideTip();
+        this.snapToTarget();
+        this.drag = {j, id: event.pointerId, original: [...this.cuts]};
+        handle.setPointerCapture(event.pointerId);
+      });
+      handle.addEventListener('pointermove', event => {
+        if (this.drag?.id !== event.pointerId) return;
+        const x = this.scoreT(event.clientX);
+        let l = this.cuts[j - 1] + 1, r = this.cuts[j + 1] - 1;
+        while (l < r) {
+          const m = (l+r) >>> 1;
+          if (this.gaps[m] < x) l = m+1; else r = m;
+        }
+        if (l > this.cuts[j - 1] + 1 && Math.abs(this.gaps[l-1]-x) < Math.abs(this.gaps[l]-x)) l--;
+        this.move(j, l);
+      });
+      handle.addEventListener('pointerup', event => {
+        if (event.pointerId !== this.drag?.id) return;
+        this.drag = null;
+        this.onCut([...this.cuts]);
+      });
+      handle.addEventListener('pointercancel', () => {
+        if (!this.drag) return;
+        this.cuts = this.drag.original;
+        this.drag = null;
+        this.targetVisual = this.snapshot();
+        this.visual = this.targetVisual;
+        this.host.dataset.cuts = this.cuts.join(',');
+        this.draw();
+        this.describe();
+      });
+      return handle;
+    }));
+  }
+
+  move(j, cut) {
+    this.stopMotion();
+    this.cuts[j] = Math.max(this.cuts[j - 1] + 1, Math.min(this.cuts[j + 1] - 1, cut));
+    this.host.dataset.cuts = this.cuts.join(',');
+    this.targetVisual = this.snapshot();
+    this.visual = this.targetVisual;
+    this.draw();
+    this.describe();
+  }
+
+  describe() {
+    const cuts = this.cuts?.slice(1,-1) || [];
+    const palette = this.labels?.length ? gradePalette(this.labels.length, this.scheme, paletteAppearance()) : [];
+    const items = cuts.map((cut, j) => {
+      const span = document.createElement('span');
+      span.textContent = this.labels[j] + ' ≤ ' + String(this.dataset.values[cut-1]);
+      if (palette[j]) {
+        span.style.setProperty('--grade-color', palette[j].bar);
+        span.dataset.gradeColor = palette[j].bar;
+      }
+      return span;
+    });
+    this.summary.replaceChildren(...(this.highFirst ? items.reverse() : items));
+    this.onMove?.(this.cuts, this.labels, this.dataset);
+  }
+
+  bindPointer() {
+    const onMove = event => {
+      if (this.drag || event.pointerType === 'touch' || event.pointerType === 'pen') return;
+      const hit = this.hit(event);
+      if (hit != null) this.showTip(hit);
+      else this.hideTip();
+    };
+    this.host.addEventListener('pointermove', onMove);
+    this.host.addEventListener('pointerleave', event => {
+      if (event.pointerType === 'mouse') this.hideTip();
+    });
+    this.canvas.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' || event.button !== 0 || this.drag) return;
+      const hit = this.hit(event);
+      if (hit != null && hit !== this.openBar) this.showTip(hit);
+      else this.hideTip();
+    });
+    document.addEventListener('pointerdown', event => {
+      if (this.host.contains(event.target) || !this.openBar) return;
+      this.hideTip();
+    });
+  }
+
+  hit(event) {
+    const box = this.host.getBoundingClientRect();
+    const x = event.clientX - box.left, y = event.clientY - box.top;
+    const found = this.hits.find(h => x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1);
+    return found ? found.bar : null;
+  }
+
+  showTip(bar) {
+    if (!this.tip || !this.dataset) return;
+    const indices = this.barValues[bar];
+    if (!indices.length) { this.hideTip(); return; }
+    const format = n => Number.isFinite(n) ? n.toLocaleString(undefined, {maximumSignificantDigits: 6}) : String(n);
+    const order = this.highFirst ? [...indices].reverse() : [...indices];
+    const groups = order.map(j => ({
+      score: this.dataset.values[j],
+      count: this.dataset.counts[j+1] - this.dataset.counts[j],
+      names: (this.studentsAt(this.dataset.values[j]) || []).map(r => r.who).filter(Boolean)
+    }));
+    const lo = this.dataset.values[indices[0]], hi = this.dataset.values[indices[indices.length-1]];
+    const total = groups.reduce((n, g) => n + g.count, 0);
+    const title = (lo === hi ? format(lo) : format(lo) + '–' + format(hi))
+      + ' · ' + total.toLocaleString() + (total === 1 ? ' student' : ' students');
+    const names = groups.flatMap(g => g.names);
+    const list = joinBarNames(names);
+    this.tip.replaceChildren(Object.assign(document.createElement('strong'), {textContent: title}));
+    if (list) this.tip.append(Object.assign(document.createElement('p'), {textContent: list}));
+    this.tip.hidden = false;
+    this.openBar = bar;
+    const width = this.host.clientWidth, height = this.host.clientHeight;
+    const hit = this.hits.find(h => h.bar === bar);
+    const tw = this.tip.offsetWidth, th = this.tip.offsetHeight;
+    const mid = hit ? (hit.x0 + hit.x1) / 2 : width / 2;
+    const left = Math.max(4, Math.min(width - tw - 4, mid - tw / 2));
+    // Keep the popup inside the chart: prefer just above the bar, otherwise the top band.
+    let top = (hit ? hit.y0 : 40) - th - 8;
+    if (top < 8) top = 8;
+    top = Math.min(top, Math.max(8, height - th - 8));
+    this.tip.style.left = left + 'px';
+    this.tip.style.top = top + 'px';
+  }
+
+  hideTip() {
+    this.openBar = null;
+    if (this.tip) this.tip.hidden = true;
+  }
+
+  draw() {
+    const rect = this.host.getBoundingClientRect();
+    const width = rect.width, height = rect.height;
+    if (!width || !height) return;
+    const pixelRatio = devicePixelRatio || 1;
+    const nextW = Math.round(width * pixelRatio);
+    const nextH = Math.round(height * pixelRatio);
+    const resized = this.canvas.width !== nextW || this.canvas.height !== nextH;
+    if (resized) {
+      this.canvas.width = nextW;
+      this.canvas.height = nextH;
+    }
+    const ctx = this.canvas.getContext('2d');
+    ctx.setTransform(pixelRatio,0,0,pixelRatio,0,0);
+    if (!resized) ctx.clearRect(0, 0, width, height);
+    const plotWidth = width - LEFT - RIGHT;
+    const bottom = height - BOTTOM;
+    const vis = this.visual || this.targetVisual;
+    this.hits = [];
+    if (!this.dataset) return;
+    if (this.flipping(vis)) {
+      ctx.save();
+      ctx.globalAlpha = 1 - vis.flipE;
+      this.paintChart(ctx, vis.poseFrom, width, height, vis.flipE < 0.5);
+      ctx.globalAlpha = vis.flipE;
+      this.paintChart(ctx, vis.poseTo, width, height, vis.flipE >= 0.5);
+      ctx.restore();
+    } else {
+      this.paintChart(ctx, vis, width, height, true);
+    }
+    this.placeHandles(vis, width);
+    if (this.openBar != null) this.showTip(this.openBar);
+  }
+
+  paintChart(ctx, vis, width, height, recordHits) {
+    const plotWidth = width - LEFT - RIGHT;
+    const bottom = height - BOTTOM;
+    const x = t => this.screenX(vis, t, width);
+    if (!vis) return;
+    const theme = chartColors();
+    const palette = vis?.palette || [];
+    const labels = vis?.labels || this.labels || [];
+    const bands = [];
+    if (vis?.cutT) {
+      for (let i = 1; i < vis.cutT.length; i++) {
+        const leftT = vis.cutT[i - 1];
+        const rightT = vis.cutT[i];
+        const xl = Math.min(x(leftT), x(rightT));
+        const xr = Math.max(x(leftT), x(rightT));
+        const swatch = palette[i - 1];
+        bands.push({grade: i - 1, xl, xr, swatch});
+        ctx.fillStyle = swatch ? swatch.wash : theme.wash;
+        ctx.fillRect(xl, TOP, xr - xl, bottom - TOP);
+        const text = labels[i - 1];
+        ctx.font = '600 11px system-ui';
+        if (text && ctx.measureText(text).width + 8 < xr - xl) {
+          ctx.fillStyle = swatch ? swatch.ink : theme.ink;
+          ctx.textAlign = 'center';
+          ctx.fillText(text, (xl + xr) / 2, TOP + 14);
+        }
+      }
+    }
+    const max = Math.max(...this.frequency);
+    const divisions = Math.min(4, max);
+    const step = Math.ceil(max/divisions);
+    const vertical = n => bottom - (bottom-TOP-25)*n/(step*divisions);
+    ctx.font = '11px system-ui';
+    for (let i=0; i<=divisions; i++) {
+      const n = i*step, y = vertical(n);
+      ctx.strokeStyle = i ? theme.grid : theme.gridStrong;
+      ctx.beginPath(); ctx.moveTo(LEFT,y); ctx.lineTo(width-RIGHT,y); ctx.stroke();
+      ctx.fillStyle = theme.axis; ctx.textAlign = 'right'; ctx.fillText(n,LEFT-8,y+4);
+    }
+    const barWidth = plotWidth / this.frequency.length;
+    const barColors = [];
+    this.frequency.forEach((n,i) => {
+      const y = vertical(n);
+      const lowX = LEFT + i * barWidth + 1;
+      const highX = LEFT + (this.frequency.length - 1 - i) * barWidth + 1;
+      const x0 = this.barX(vis, lowX, highX);
+      const w = Math.max(1,barWidth-2);
+      const x1 = x0 + w;
+      const parts = [];
+      if (n > 0 && bands.length) {
+        for (const band of bands) {
+          const sl = Math.max(x0, band.xl);
+          const sr = Math.min(x1, band.xr);
+          if (sr - sl > 0.3) {
+            const color = band.swatch ? band.swatch.bar : theme.bar;
+            ctx.fillStyle = color;
+            ctx.fillRect(sl, y, sr - sl, bottom - y);
+            const outline = band.swatch ? band.swatch.line : theme.outline;
+            if (sr - sl >= 2 && bottom - y >= 2) {
+              ctx.strokeStyle = outline;
+              ctx.lineWidth = 1;
+              ctx.strokeRect(sl + 0.5, y + 0.5, sr - sl - 1, bottom - y - 1);
+            }
+            parts.push({grade: band.grade, color});
+          }
+        }
+      }
+      if (n > 0 && !parts.length) {
+        ctx.fillStyle = theme.bar;
+        ctx.fillRect(x0, y, w, bottom - y);
+        if (w >= 2 && bottom - y >= 2) {
+          ctx.strokeStyle = theme.outline;
+          ctx.lineWidth = 1;
+          ctx.strokeRect(x0 + 0.5, y + 0.5, w - 1, bottom - y - 1);
+        }
+      }
+      if (n > 0 && recordHits) {
+        this.hits.push({bar: i, x0, x1, y0: y, y1: bottom});
+        barColors.push({bar: i, grades: parts.map(p => p.grade), colors: parts.map(p => p.color)});
+      }
+    });
+    if (recordHits) {
+      this.host.dataset.barMids = this.hits.map(h => ((h.x0+h.x1)/2).toFixed(1)+','+((h.y0+h.y1)/2).toFixed(1)).join('|');
+      this.host.dataset.barColors = JSON.stringify(barColors);
+    }
+
+    if (vis?.showReference && vis.referenceT) {
+      ctx.strokeStyle = theme.ref;
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5,4]);
+      vis.referenceT.slice(1, -1).forEach(t => {
+        const line = x(t);
+        ctx.beginPath(); ctx.moveTo(line,TOP+18); ctx.lineTo(line,bottom); ctx.stroke();
+      });
+      ctx.setLineDash([]);
+    }
+    ctx.fillStyle = theme.axis; ctx.font = '11px system-ui'; ctx.textAlign = 'center';
+    const format = n => Number(n.toPrecision(4)).toLocaleString(undefined,{maximumSignificantDigits:4});
+    if (this.lo === this.hi) ctx.fillText(format(this.lo),x(.5),bottom+16);
+    else {
+      const ticks = Math.max(2, Math.min(maxLabels, Math.floor(plotWidth/67)));
+      for(let i=0;i<=ticks;i++) {
+        const t = i/ticks;
+        ctx.fillText(format(this.lo*(1-t)+this.hi*t),x(t),bottom+16);
+      }
+    }
+    ctx.fillText('Score',x(.5),bottom+34);
+  }
+
+  placeHandles(vis, width) {
+    const flipping = this.flipping(vis);
+    const pose = flipping ? (vis.flipE >= 0.5 ? vis.poseTo : vis.poseFrom) : vis;
+    const fade = flipping ? 1 - 2 * Math.min(vis.flipE, 1 - vis.flipE) : 1;
+    [...this.handles.children].forEach((handle, i) => {
+      const j = i+1, cut = this.cuts[j];
+      const t = pose?.cutT ? pose.cutT[j] : this.gaps[cut];
+      handle.style.left = this.screenX(pose, t, width)+'px';
+      handle.style.opacity = fade < 1 ? String(fade) : '';
+      handle.setAttribute('aria-label', 'Boundary between '+this.labels[i]+' and '+this.labels[j]);
+      handle.setAttribute('aria-valuemin', this.cuts[j-1]+1);
+      handle.setAttribute('aria-valuemax', this.cuts[j+1]-1);
+      handle.setAttribute('aria-valuenow', cut);
+      handle.setAttribute('aria-valuetext', 'Between '+this.dataset.values[cut-1]+' and '+this.dataset.values[cut]);
+      handle.title = handle.getAttribute('aria-valuetext');
+    });
+  }
+}
