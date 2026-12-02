@@ -315,17 +315,29 @@ export class ScorePlot {
   }
 
   describe() {
-    const cuts = this.cuts?.slice(1,-1) || [];
+    const items = [];
     const palette = this.labels?.length ? gradePalette(this.labels.length, this.scheme, paletteAppearance()) : [];
-    const items = cuts.map((cut, j) => {
-      const span = document.createElement('span');
-      span.textContent = this.labels[j] + ' ≤ ' + String(this.dataset.values[cut-1]);
-      if (palette[j]) {
-        span.style.setProperty('--grade-color', palette[j].bar);
-        span.dataset.gradeColor = palette[j].bar;
+    const values = this.dataset?.values;
+    if (this.cuts && this.labels && values) {
+      const paint = (j, text) => {
+        const span = document.createElement('span');
+        span.textContent = text;
+        if (palette[j]) {
+          span.style.setProperty('--grade-color', palette[j].bar);
+          span.dataset.gradeColor = palette[j].bar;
+        }
+        items.push(span);
+      };
+      for (let j = 0; j < this.labels.length - 1; j++) {
+        const cut = this.cuts[j + 1];
+        if (cut > 0 && cut <= values.length) paint(j, this.labels[j] + ' ≤ ' + String(values[cut - 1]));
       }
-      return span;
-    });
+      const top = this.labels.length - 1;
+      const lo = this.cuts[top];
+      if (top >= 0 && lo >= 0 && lo < values.length) {
+        paint(top, this.labels[top] + ' ≥ ' + String(values[lo]));
+      }
+    }
     this.summary.replaceChildren(...(this.highFirst ? items.reverse() : items));
     this.onMove?.(this.cuts, this.labels, this.dataset);
   }

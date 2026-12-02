@@ -1,7 +1,7 @@
 import { ScorePlot } from './plot.js';
 import { APP_VERSION } from './version.js';
 import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
-import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, looksLikeHeader,
+import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, scoreMenuColumns, looksLikeHeader,
   percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, PRESETS, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
   rosterDisplayName, rosterByGrade, nearPopText,
   varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
@@ -799,14 +799,18 @@ function updateColumnUse(scoreCol, people) {
   el.hidden = false;
 }
 function showFileOptions() {
-  const columns = analyzeColumns(fileData.rows, {hasHeader: $('header').checked, localeDecimal,
+  const hasHeader = $('header').checked;
+  const columns = analyzeColumns(fileData.rows, {hasHeader, localeDecimal,
     percentCols: fileData.percentCols || []});
   fileData.columns = columns;
-  $('column').replaceChildren(...columns.map(c => new Option(
+  const people = pickPersonColumns(fileData.rows, hasHeader);
+  const menu = scoreMenuColumns(columns, people);
+  $('column').replaceChildren(...menu.map(c => new Option(
     c.header + (c.numeric ? '  (' + c.numeric.toLocaleString() + ' numbers)' : '  (text)'), String(c.index))));
   if (columns.length) {
     const pick = chooseScoreColumn(columns);
-    $('column').value = String(pick.index);
+    if (menu.some(c => c.index === pick.index)) $('column').value = String(pick.index);
+    else if (menu.length) $('column').value = String(menu[0].index);
     fileData.hint = pick.message;
   }
   $('column-wrap').hidden = !columns.length;

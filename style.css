@@ -102,7 +102,7 @@ h1 { font: 400 clamp(2rem, 4vw, 3rem)/1.12 Georgia, "Iowan Old Style", "Times Ne
 .data strong { font-size: .86rem; overflow-wrap: anywhere; }
 .data small { color: var(--muted); font-size: .76rem; }
 #column-use:not([hidden])::before { content: "\00a0\00b7\00a0"; }
-.use-limits { display: inline-flex; align-items: center; gap: 6px; flex: none; margin: 0 0 0 auto; color: var(--muted); font-size: .76rem; font-weight: 650; letter-spacing: -.01em; cursor: pointer; white-space: nowrap; position: relative; user-select: none; line-height: 1; }
+.use-limits { display: inline-flex; align-items: center; gap: 6px; flex: none; margin: 0; color: var(--muted); font-size: .72rem; font-weight: 650; letter-spacing: -.01em; cursor: pointer; white-space: nowrap; position: relative; user-select: none; line-height: 1; min-height: 24px; }
 .use-limits input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; pointer-events: none; }
 .use-limits .switch-ui { width: 28px; height: 16px; border-radius: 99px; background: var(--button-border); position: relative; flex: none; }
 .use-limits .switch-ui::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(25, 43, 53, .25); transition: left .15s ease; }
@@ -110,10 +110,7 @@ h1 { font: 400 clamp(2rem, 4vw, 3rem)/1.12 Georgia, "Iowan Old Style", "Times Ne
 .use-limits input:checked + .switch-ui::after { left: 14px; }
 .use-limits input:focus-visible + .switch-ui { outline: 3px solid var(--focus); outline-offset: 2px; }
 @media (max-width: 520px) {
-  .data-identity { position: relative; }
-  .use-limits-text { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
-  .use-limits { position: absolute; right: 0; top: 2px; margin: 0; }
-  .use-limits::before { content: ""; position: absolute; left: 50%; top: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+  .use-limits { min-height: 32px; padding: 4px 0; }
 }
 .limits-off-hint { color: var(--muted); font-size: .78rem; font-weight: 650; }
 .policy.is-off input[type=number],
@@ -193,7 +190,7 @@ canvas { position: relative; z-index: 0; width: 100%; height: 100%; display: blo
 .handle::before { content: ""; position: absolute; left: 9px; top: 0; bottom: 0; width: 2px; background: var(--handle); }
 .handle::after { content: ""; inset: 0 auto auto 3px; width: 14px; height: 11px; border-radius: 3px; background: var(--handle); position: absolute; }
 .handle:hover::before, .handle:focus-visible::before { width: 4px; left: 8px; }
-.cut-summary { color: var(--cut-ink); font-size: .76rem; margin-top: 1px; display: flex; flex-wrap: wrap; gap: 5px 9px; }
+.cut-summary { color: var(--cut-ink); font-size: .76rem; margin-top: 1px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 5px 9px; box-sizing: border-box; padding-left: 43px; padding-right: 15px; }
 .cut-summary span { background: var(--cut-bg); padding: 4px 7px 4px 8px; border-radius: 4px; box-shadow: inset 3px 0 0 var(--grade-color, #9bb8b2); }
 .metrics { display: grid; grid-template-columns: 1.05fr 1fr 1fr; min-width: 0; }
 .metrics div { padding: 15px 16px; min-width: 0; }

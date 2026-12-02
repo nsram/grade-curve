@@ -40,7 +40,7 @@
     <p class="privacy-page"><span class="dot" aria-hidden="true"></span>Scores never leave this browser</p>
     <h1 class="visually-hidden">Design a grade curve</h1>
     <section class="data card" aria-label="Score data">
-      <div class="data-identity"><span class="file-icon" aria-hidden="true">▤</span><div><strong id="dataset">Loading…</strong><small id="dataset-meta"></small><small id="column-use" hidden></small><label class="use-limits"><input type="checkbox" id="use-limits" role="switch" checked aria-label="Use limits"><span class="switch-ui" aria-hidden="true"></span><span class="use-limits-text">Limits</span></label></div></div>
+      <div class="data-identity"><span class="file-icon" aria-hidden="true">▤</span><div><strong id="dataset">Loading…</strong><small id="dataset-meta"></small><small id="column-use" hidden></small></div></div>
       <div class="toolbar">
         <label id="sheet-wrap" hidden>Sheet <select id="sheet"></select></label>
         <label id="column-wrap" hidden>Score <select id="column"></select></label>
@@ -148,9 +148,12 @@
         <div class="card-heading">
           <div class="heading-row">
             <h2 id="policy-title">Limits</h2>
-            <div class="sort" role="group" aria-label="Limits table order">
-              <button type="button" id="sort-policy-high" aria-pressed="true" aria-label="Show highest grade first">High</button>
-              <button type="button" id="sort-policy-low" aria-pressed="false" aria-label="Show lowest grade first">Low</button>
+            <div class="heading-actions">
+              <label class="use-limits"><input type="checkbox" id="use-limits" role="switch" checked aria-label="Use limits"><span class="switch-ui" aria-hidden="true"></span><span class="use-limits-text">Limits</span></label>
+              <div class="sort" role="group" aria-label="Limits table order">
+                <button type="button" id="sort-policy-high" aria-pressed="true" aria-label="Show highest grade first">High</button>
+                <button type="button" id="sort-policy-low" aria-pressed="false" aria-label="Show lowest grade first">Low</button>
+              </div>
             </div>
           </div>
         </div>

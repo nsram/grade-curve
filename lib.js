@@ -194,6 +194,16 @@ export function chooseScoreColumn(columns) {
     message: any ? 'Numeric columns look like IDs. Using "' + any.header + '".' : ''};
 }
 
+// Columns shown in the score-column menu: drop name/ID columns, ID-like headers,
+// and columns that are not mostly numeric. If that would leave the menu empty,
+// keep the full list so the teacher is never stuck.
+export function scoreMenuColumns(columns, people = {}) {
+  const omit = new Set(people.nameCols || []);
+  if (Number.isInteger(people.idCol) && people.idCol >= 0) omit.add(people.idCol);
+  const filtered = (columns || []).filter(c => c.eligible && !c.idLike && !omit.has(c.index));
+  return filtered.length ? filtered : [...(columns || [])];
+}
+
 function headerAt(rows, hasHeader, index) {
   if (!hasHeader) return 'Column ' + (index + 1);
   const cell = rows[0]?.[index];
