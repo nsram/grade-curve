@@ -2,7 +2,7 @@ import { ScorePlot } from './plot.js';
 import { APP_VERSION } from './version.js';
 import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
 import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, looksLikeHeader,
-  percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
+  percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, PRESETS, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
   rosterDisplayName, rosterByGrade, nearPopText,
   varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
   findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, gradePalette,
@@ -12,10 +12,10 @@ const $ = id => document.getElementById(id);
 
 function paintVersion() {
   const label = 'v' + APP_VERSION;
-  const footer = $('app-version');
-  if (footer) footer.textContent = label;
-  const help = $('help-version');
-  if (help) help.textContent = label;
+  for (const id of ['header-version', 'app-version', 'help-version']) {
+    const el = $(id);
+    if (el) el.textContent = label;
+  }
 }
 paintVersion();
 const storageKey = 'lex1dx-grading-policy-v1';
@@ -64,6 +64,7 @@ let generation = 0;
 let edit = 0;
 let inspection = 0;
 let busy = false;
+let freshPolicyOnLoad = false;
 function showStartError(message) {
   try { clearTimeout(window.__gradeCurveBoot); window.__gradeCurveBoot = 0; } catch {}
   const dataset = document.getElementById('dataset');
@@ -281,8 +282,12 @@ function parsePolicy() {
     const max = Number(row.max);
     const limit = units === 'percent' ? 100 : dataset.n;
     if (!row.min || !row.max || !Number.isFinite(min) || !Number.isFinite(max) ||
-        min < (units === 'count' ? 1 : 0) || max < min || max > limit)
-      throw new Error(labels[j] + ' needs an ordered range between ' + (units === 'count' ? 1 : 0) + ' and ' + limit + '.');
+        min < (units === 'count' ? 1 : 0) || max < min || max > limit) {
+      const lo = units === 'count' ? 1 : 0;
+      if (units === 'count' && Number.isFinite(max) && max > limit)
+        throw new Error(labels[j] + ' allows up to ' + max + ' students, but this class has only ' + limit + '. Lower that maximum, or clear the limits and set them for this class.');
+      throw new Error(labels[j] + ' needs a minimum and maximum between ' + lo + ' and ' + limit + ', with the minimum no larger than the maximum.');
+    }
     if (units === 'percent') {
       if (!plainPercent.test(row.min) || !plainPercent.test(row.max))
         throw new Error('Enter percentages with up to four decimal places.');
@@ -501,11 +506,16 @@ function renderResults(fit) {
     let li = old.get(key);
     if (!li) {
       li = document.createElement('li');
+      const summary = document.createElement('div');
+      summary.className = 'result-summary';
       const chip = Object.assign(document.createElement('span'), {className: 'grade-chip'});
       chip.setAttribute('aria-hidden', 'true');
       const badge = Object.assign(document.createElement('span'), {className: 'grade-badge'});
       const text = Object.assign(document.createElement('span'), {className: 'result-text'});
-      li.append(chip, badge, text);
+      summary.append(chip, badge, text);
+      const names = document.createElement('div');
+      names.className = 'roster-names';
+      li.append(summary, names);
     }
     const swatch = palette[line.index];
     const bin = fit.bins[line.index];
@@ -560,7 +570,7 @@ function update() {
   });
   plot.scheme = colorScheme;
   plot.set(dataset, fit?.cuts, reference?.cuts, rows.map(r => r.label), $('show-reference').checked, highFirst.chart);
-  renderRoster(fit?.cuts, rows.map(r => r.label), dataset);
+  paintGradeNames(fit?.cuts, rows.map(r => r.label), dataset);
 }
 async function manual(cuts) {
   const request = ++inspection;
@@ -717,49 +727,40 @@ function layoutAllRosterNames(root) {
     holder._fitWidth = holder.clientWidth;
   });
 }
-function renderRoster(cuts, labels, data) {
-  const box = $('roster');
-  const section = document.querySelector('.roster');
-  if (!box) return;
+function paintGradeNames(cuts, labels, data) {
+  const list = $('results-list');
+  if (!list) return;
   closeNearPop();
   document.querySelectorAll('body > .name-pop').forEach(el => el.remove());
-  if (!hasPeople) {
-    if (section) section.hidden = true;
-    box.replaceChildren();
+  const holders = [...list.querySelectorAll('.roster-names')];
+  if (!hasPeople || !data || !cuts || !labels) {
+    list.classList.add('no-names');
+    holders.forEach(holder => { holder.replaceChildren(); holder._names = []; holder.hidden = true; });
     return;
   }
-  if (section) section.hidden = false;
-  const groups = data && cuts ? rosterByGrade({
+  list.classList.remove('no-names');
+  const groups = rosterByGrade({
     values: data.values, cuts, labels,
     records: accepted,
     nameFor: rosterDisplayName
-  }) : [];
-  if (!groups.length) {
-    box.replaceChildren(Object.assign(document.createElement('p'), {className: 'roster-empty',
-      textContent: 'Students appear once the curve is ready.'}));
-    return;
-  }
-  const shown = highFirst.policy ? groups.slice().reverse() : groups;
+  });
+  const byIndex = new Map(groups.map((group, j) => [String(j), group]));
   const built = [];
-  box.replaceChildren(...shown.map(group => {
-    const div = document.createElement('div');
-    div.className = 'roster-grade';
-    const label = Object.assign(document.createElement('div'), {className: 'roster-label', textContent: group.label});
-    const holder = document.createElement('div');
-    holder.className = 'roster-names';
-    holder._names = group.names;
-    label.setAttribute('title', studentCount(group.people.length));
-    div.append(label, holder);
-    built.push({holder, names: group.names});
-    return div;
-  }));
+  holders.forEach(holder => {
+    const li = holder.closest('li');
+    const names = byIndex.get(li?.dataset.gradeIndex)?.names || [];
+    holder.hidden = false;
+    holder._names = names;
+    holder._fitWidth = undefined;
+    built.push({holder, names});
+  });
   requestAnimationFrame(() => {
     built.forEach(({holder, names}) => {
       paintNameLine(holder, names);
       holder._names = names;
       holder._fitWidth = holder.clientWidth;
     });
-    if (!nearNameObs) nearNameObs = new ResizeObserver(() => layoutAllRosterNames(box));
+    if (!nearNameObs) nearNameObs = new ResizeObserver(() => layoutAllRosterNames(list));
     nearNameObs.disconnect();
     built.forEach(({holder}) => nearNameObs.observe(holder));
   });
@@ -774,7 +775,7 @@ const plot = new ScorePlot($('plot'), $('hist'), $('handles'), $('cut-summary'),
   tip: $('bar-tip'),
   studentsAt: score => byScore.get(score) || []
 });
-plot.onMove = (cuts, labels, data) => renderRoster(cuts, labels, data);
+plot.onMove = (cuts, labels, data) => paintGradeNames(cuts, labels, data);
 plot.scheme = colorScheme;
 
 const localeDecimal = (() => {
@@ -812,10 +813,45 @@ function showFileOptions() {
   $('header-wrap').hidden = false;
   $('sheet-wrap').hidden = !workbook;
 }
+function countLimitsFitClass(n) {
+  return rows.every(row => {
+    const min = Number(row.min);
+    const max = Number(row.max);
+    return row.min && row.max && Number.isInteger(min) && Number.isInteger(max)
+      && min >= 1 && max >= min && max <= n;
+  });
+}
+function countLimitsCoverClass(n) {
+  if (!countLimitsFitClass(n)) return false;
+  const mins = rows.map(r => Number(r.min));
+  const maxes = rows.map(r => Number(r.max));
+  return mins.reduce((a, b) => a + b, 0) <= n && maxes.reduce((a, b) => a + b, 0) >= n;
+}
+function presetKeyByLabels(current) {
+  return Object.keys(PRESETS).find(key =>
+    PRESETS[key].labels.length === current.length &&
+    PRESETS[key].labels.every((label, j) => current[j].label === label)) || '';
+}
+function applyFirstLoadPolicy(n) {
+  units = 'count';
+  useLimits = true;
+  rows = n >= 1 ? presetRowsInUnits('letter', 'count', n) : defaults.map(r => ({...r}));
+  proposed = activeLimits = null;
+  if ($('units')) $('units').value = 'count';
+  const box = $('use-limits');
+  if (box) {
+    box.checked = true;
+    box.setAttribute('aria-checked', 'true');
+  }
+  syncLimitsMode();
+}
 async function prepareData(records, label, notes = []) {
-  // readFile clears dataset before this runs, so keep the last class size for preset matching.
+  // readFile clears dataset before this runs, so keep the last class size for preset matching
+  // unless this is a fresh file load, which drops the previous class's policy entirely.
+  const startFresh = freshPolicyOnLoad;
+  freshPolicyOnLoad = false;
   const prevN = dataset?.n || classSize;
-  const builtinKey = (() => {
+  const builtinKey = startFresh ? '' : (() => {
     const matched = matchPreset(rows, [], units, prevN);
     if (isBuiltinPresetKey(matched)) return matched;
     const fromPercent = matchPreset(rows, [], 'percent');
@@ -855,7 +891,23 @@ async function prepareData(records, label, notes = []) {
     $('dataset-meta').textContent = data.n.toLocaleString() + ' scores  ·  ' + data.d.toLocaleString() + ' distinct';
     if (rows.length > data.d) $('dataset-meta').textContent += '  ·  at most ' + data.d + ' grades';
     classSize = data.n;
-    if (units === 'count' && builtinKey) rows = presetRowsInUnits(builtinKey, 'count', data.n);
+    if (startFresh) {
+      applyFirstLoadPolicy(data.n);
+      fillPresetMenu();
+      save();
+    } else if (units === 'count' && builtinKey) {
+      rows = presetRowsInUnits(builtinKey, 'count', data.n);
+    } else if (units === 'count' && !countLimitsCoverClass(data.n)) {
+      const key = presetKeyByLabels(rows);
+      if (key) {
+        rows = presetRowsInUnits(key, 'count', data.n);
+      } else {
+        applyFirstLoadPolicy(data.n);
+        alert('The previous student-count limits did not fit this class of ' + data.n + '. Limits were reset to the defaults for this class.');
+      }
+      fillPresetMenu();
+      save();
+    }
     totalFit = await call('inspect', {cuts: [0, data.d]});
     if (token !== generation) return;
     limitInputs();
@@ -901,6 +953,9 @@ function demo() {
 }
 async function readFile(file) {
   if (!file) return;
+  freshPolicyOnLoad = true;
+  closeNearPop();
+  document.querySelectorAll('body > .name-pop').forEach(el => el.remove());
   const token = ++generation;
   ++edit;
   clearTimeout(fitTimer);
