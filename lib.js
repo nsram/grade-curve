@@ -242,8 +242,8 @@ export function percentColumns(sheet, XLSX) {
 // Plain-language notes about what the importer did. kind is 'warn' or 'info'.
 export function importNotes(parsed, {workbook = false, hint = '', columnName = ''} = {}) {
   const notes = [];
-  const add = (kind, text) => notes.push({kind, text});
-  if (hint) add('warn', hint);
+  const add = (kind, text, extra = {}) => notes.push({kind, text, ...extra});
+  if (hint) add('warn', hint, {transient: true});
   if (parsed.blank || parsed.invalid) {
     const where = parsed.badRows.length ? ' (rows ' + parsed.badRows.join(', ') + ')' : '';
     add('warn', 'Left out ' + parsed.blank + ' blank and ' + parsed.invalid + ' non-numeric' + where + '.');
@@ -304,8 +304,26 @@ export function minPercentForOne(n) {
   return Math.floor(1000000 / n) / 10000;
 }
 
-export function clearLimitBounds({units, n}) {
-  if (units === 'count') return {min: '1', max: String(n)};
+// Tightest count-mode maximum any one grade can have: every other grade needs at least
+// one student. Never below 1, even when k > n, matching the old floor of a one-student class.
+export function countMaxBound(n, k = 1) {
+  const size = Number(n);
+  const grades = Math.max(1, Math.trunc(Number(k)) || 1);
+  if (!(size >= 1)) return 1;
+  return Math.max(1, size - grades + 1);
+}
+
+export function clampCountRowMaxes(rows, n) {
+  const cap = countMaxBound(n, rows.length);
+  return rows.map(r => {
+    const max = Number(r.max);
+    if (!Number.isFinite(max) || max <= cap) return {...r};
+    return {...r, max: String(cap)};
+  });
+}
+
+export function clearLimitBounds({units, n, k = 1}) {
+  if (units === 'count') return {min: '1', max: String(countMaxBound(n, k))};
   return {min: String(minPercentForOne(n)), max: '100'};
 }
 
@@ -336,18 +354,20 @@ export const presetRows = key => PRESETS[key].labels.map((label, j) =>
 
 // Built-in limits are defined as percents of the class. This converts them to whole-student
 // counts the same way the policy parser does, so a preset means the same thing in Count.
-export function percentBoundsToCounts(min, max, n) {
+export function percentBoundsToCounts(min, max, n, k = 1) {
   const l = Math.round(Number(min) * 10000);
   const u = Math.round(Number(max) * 10000);
   const lo = Math.max(1, Math.ceil(n * l / 1000000));
-  const hi = Math.max(lo, Math.floor(n * u / 1000000));
+  const cap = countMaxBound(n, k);
+  const hi = Math.max(lo, Math.min(cap, Math.floor(n * u / 1000000)));
   return {min: String(lo), max: String(hi)};
 }
 
 export function presetRowsInUnits(key, units, n) {
   const rows = presetRows(key);
   if (units !== 'count' || !(n >= 1)) return rows.map(r => ({...r}));
-  return rows.map(r => ({label: r.label, ...percentBoundsToCounts(r.min, r.max, n)}));
+  const grades = rows.length;
+  return rows.map(r => ({label: r.label, ...percentBoundsToCounts(r.min, r.max, n, grades)}));
 }
 
 export const SAVED_PRESET_PREFIX = 'saved:';
@@ -470,7 +490,8 @@ export function resizeRows(rows, k, {units = 'percent', n = 50000} = {}) {
   if (k === old) return rows.map(r => ({...r}));
   const percent = units === 'percent';
   const total = percent ? 100 : n;
-  const full = {min: percent ? '0' : '1', max: String(total)};
+  const cap = percent ? total : countMaxBound(n, k);
+  const full = {min: percent ? '0' : '1', max: String(cap)};
   const labelsAreDefault = rows.every((r, j) => r.label === defaultLabels(old)[j]);
   const fallback = defaultLabels(k);
   const used = new Set();
@@ -488,16 +509,16 @@ export function resizeRows(rows, k, {units = 'percent', n = 50000} = {}) {
     const a = Number(rows[Math.floor(pos)][key]), b = Number(rows[Math.ceil(pos)][key]);
     if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
     // A bound that already imposes nothing (0 or the whole class) keeps imposing nothing.
-    const open = v => key === 'max' ? v >= total : v <= (percent ? 0 : 1);
-    if (open(a) && open(b)) return key === 'max' ? total : (percent ? 0 : 1);
+    const open = v => key === 'max' ? v >= cap : v <= (percent ? 0 : 1);
+    if (open(a) && open(b)) return key === 'max' ? cap : (percent ? 0 : 1);
     return (a + (b - a) * (pos - Math.floor(pos))) * old / k;
   };
   const mins = [], maxes = [];
   for (let j = 0; j < k; j++) {
     const lo = bound('min', j), hi = bound('max', j);
-    if (lo === null || hi === null) { mins.push(Number(full.min)); maxes.push(total); continue; }
+    if (lo === null || hi === null) { mins.push(Number(full.min)); maxes.push(cap); continue; }
     mins.push(percent ? Math.floor(lo * 10 + 1e-9) / 10 : Math.max(1, Math.floor(lo + 1e-9)));
-    maxes.push(Math.min(total, percent ? Math.ceil(hi * 10 - 1e-9) / 10 : Math.ceil(hi - 1e-9)));
+    maxes.push(Math.min(cap, percent ? Math.ceil(hi * 10 - 1e-9) / 10 : Math.ceil(hi - 1e-9)));
     if (maxes[j] < mins[j]) maxes[j] = mins[j];
   }
   // Keep a workable policy workable: minimums must fit in the class and maximums must cover it.
@@ -510,7 +531,7 @@ export function resizeRows(rows, k, {units = 'percent', n = 50000} = {}) {
     }
     for (let pass = 0; pass < 4 && sum(maxes) < total; pass++) {
       const scale = total / sum(maxes);
-      maxes.forEach((m, j) => { maxes[j] = Math.min(total, percent ? Math.ceil(m * scale * 10) / 10 : Math.ceil(m * scale)); });
+      maxes.forEach((m, j) => { maxes[j] = Math.min(cap, percent ? Math.ceil(m * scale * 10) / 10 : Math.ceil(m * scale)); });
     }
   }
   const text = value => String(Math.round(value * 10) / 10);
@@ -688,124 +709,126 @@ export function joinBarNames(names, limit = NEAR_POP_CAP) {
 
 export const LECTURE_ROWS = [
   ["Student", "Student ID", "Midterm", "Final Exam"],
-  ["Umar Brooks", "S1001", 64, 73],
-  ["Liam Silva", "S1002", 84, 74],
-  ["Ben Castillo", "S1003", 84, 72],
-  ["Chloe Rossi", "S1004", 63, 67],
-  ["Dev Hassan", "S1005", 45, 79],
-  ["Ben Silva", "S1006", 55, 50],
-  ["Hiro Brooks", "S1007", 64, 62],
-  ["Noah Evans", "S1008", 61, 62],
-  ["Rosa Varga", "S1009", 50, 60],
-  ["Umar Gupta", "S1010", 76, 84],
-  ["Chloe Silva", "S1011", 56, 79],
-  ["Vera Rossi", "S1012", 77, 69],
-  ["Sam Osei", "S1013", 57, 71],
-  ["Farid Wong", "S1014", 61, 74],
-  ["Jamal Quintero", "S1015", 69, 59],
-  ["Olu Jensen", "S1016", 55, 65],
-  ["Quinn Nakamura", "S1017", 64, 61],
-  ["Priya Nakamura", "S1018", 75, 78],
-  ["Yusuf Rossi", "S1019", 88, 71],
-  ["Kavya Kowalski", "S1020", 42, 51],
-  ["Sam Zhou", "S1021", 62, 45],
-  ["Isla Patel", "S1022", 42, 73],
-  ["Xena Wong", "S1023", 66, 59],
-  ["Vera Osei", "S1024", 61, 85],
-  ["Vera Lopez", "S1025", 65, 80],
-  ["Farid Tran", "S1026", 83, 68],
-  ["Yusuf Jensen", "S1027", 72, 69],
-  ["Mei Patel", "S1028", 75, 74],
-  ["Rosa Ito", "S1029", 81, 73],
-  ["Maren Solberg", "S1030", 87, 45],
-  ["Vera Mensah", "S1031", 57, 20],
-  ["Farid Evans", "S1032", 76, 63],
-  ["Priya Silva", "S1033", 69, 77],
-  ["Elena Nakamura", "S1034", 73, 77],
-  ["Kavya Evans", "S1035", 49, 60],
-  ["Tara Ueda", "S1036", 62, 47],
-  ["Yusuf Varga", "S1037", 66, 60],
-  ["Mei Mensah", "S1038", 72, 50],
-  ["Ben Gupta", "S1039", 84, 79],
-  ["Farid Dang", "S1040", 77, 69],
-  ["Aisha Silva", "S1041", 66, 69],
-  ["Liam Tran", "S1042", 72, 71],
-  ["Tara Mensah", "S1043", 96, 70],
-  ["Liam Okada", "S1044", 74, 75],
-  ["Priya Osei", "S1045", 63, 71],
-  ["Elena Dang", "S1046", 56, 67],
-  ["Priya Wong", "S1047", 68, 39],
-  ["Quinn Lopez", "S1048", 70, 68],
-  ["Aisha Yilmaz", "S1049", 79, 81],
-  ["Chloe Wong", "S1050", 30, 57],
-  ["Farid Lopez", "S1051", 78, 49],
-  ["Yusuf Quintero", "S1052", 70, 45],
-  ["Zoe Zhou", "S1053", 63, 75],
-  ["Zoe Hassan", "S1054", 95, 62],
-  ["Hiro Gupta", "S1055", 78, 41],
-  ["Aisha Anand", "S1056", 55, 63],
-  ["Grace Wong", "S1057", 72, 47],
-  ["Zoe Xu", "S1058", 58, 56],
-  ["Liam Castillo", "S1059", 100, 62],
-  ["Grace Kowalski", "S1060", 70, 76],
-  ["Tara Anand", "S1061", 74, 86],
-  ["Zoe Ueda", "S1062", 48, 68],
-  ["Mei Zhou", "S1063", 86, 77],
-  ["Farid Nakamura", "S1064", 66, 55],
-  ["Zoe Hart", "S1065", 71, 51],
-  ["Chloe Xu", "S1066", 57, 75],
-  ["Aisha Evans", "S1067", 92, 100],
-  ["Umar Evans", "S1068", 55, 55],
-  ["Priya Varga", "S1069", 54, 51],
-  ["Rosa Evans", "S1070", 76, 61],
-  ["Xena Ueda", "S1071", 93, 69],
-  ["Elena Voss", "S1072", 87, 81],
-  ["Grace Anand", "S1073", 77, 64],
-  ["Hiro Yilmaz", "S1074", 68, 78],
-  ["Niels Hargrave", "S1075", 59, 59],
-  ["Olu Varga", "S1076", 89, 75],
-  ["Noah Quintero", "S1077", 42, 48],
-  ["Quinn Anand", "S1078", 73, 72],
-  ["Tara Belin", "S1079", 85, 45],
-  ["Elena Patel", "S1080", 69, 56],
+  ["Emma Thompson", "S1001", 64, 73],
+  ["Olivia Johnson", "S1002", 84, 74],
+  ["Ava Williams", "S1003", 84, 72],
+  ["Sophia Bennett", "S1004", 63, 67],
+  ["Isabella Jones", "S1005", 45, 79],
+  ["Mia Garcia", "S1006", 55, 50],
+  ["Madison Miller", "S1007", 64, 62],
+  ["Abigail Davis", "S1008", 61, 62],
+  ["Emily Rodriguez", "S1009", 50, 60],
+  ["Hannah Martinez", "S1010", 76, 84],
+  ["Liam Hernandez", "S1011", 56, 79],
+  ["Noah Wilson", "S1012", 77, 69],
+  ["Jacob Anderson", "S1013", 57, 71],
+  ["Ethan Thomas", "S1014", 61, 74],
+  ["Mason Taylor", "S1015", 69, 59],
+  ["William Moore", "S1016", 55, 65],
+  ["Michael Jackson", "S1017", 64, 61],
+  ["Aiden White", "S1018", 75, 78],
+  ["Jayden Harris", "S1019", 88, 71],
+  ["Elijah Clark", "S1020", 42, 51],
+  ["James Lewis", "S1021", 62, 45],
+  ["Alexander Walker", "S1022", 42, 73],
+  ["Benjamin Hall", "S1023", 66, 59],
+  ["Daniel Allen", "S1024", 61, 85],
+  ["Matthew Young", "S1025", 65, 80],
+  ["Logan King", "S1026", 83, 68],
+  ["David Wright", "S1027", 72, 69],
+  ["Joseph Scott", "S1028", 75, 74],
+  ["Jackson Green", "S1029", 81, 73],
+  ["Anthony Baker", "S1030", 87, 45],
+  ["Joshua Adams", "S1031", 57, 20],
+  ["Andrew Nelson", "S1032", 76, 63],
+  ["Christopher Hill", "S1033", 69, 77],
+  ["Gabriel Rivera", "S1034", 73, 77],
+  ["Samuel Campbell", "S1035", 49, 60],
+  ["Ryan Mitchell", "S1036", 62, 47],
+  ["John Carter", "S1037", 66, 60],
+  ["Nathan Roberts", "S1038", 72, 50],
+  ["Chloe Phillips", "S1039", 84, 79],
+  ["Natalie Evans", "S1040", 77, 69],
+  ["Grace Turner", "S1041", 66, 69],
+  ["Alyssa Parker", "S1042", 72, 71],
+  ["Samantha Cruz", "S1043", 96, 70],
+  ["Ashley Edwards", "S1044", 74, 75],
+  ["Sarah Collins", "S1045", 63, 71],
+  ["Taylor Stewart", "S1046", 56, 67],
+  ["Anna Morris", "S1047", 68, 39],
+  ["Jessica Morales", "S1048", 70, 68],
+  ["Lily Cook", "S1049", 79, 81],
+  ["Zoey Rogers", "S1050", 30, 57],
+  ["Brooklyn Gutierrez", "S1051", 78, 49],
+  ["Alexis Ortiz", "S1052", 70, 45],
+  ["Brianna Morgan", "S1053", 63, 75],
+  ["Kaylee Cooper", "S1054", 95, 62],
+  ["Riley Peterson", "S1055", 78, 41],
+  ["Aubrey Bailey", "S1056", 55, 63],
+  ["Peyton Reed", "S1057", 72, 47],
+  ["Layla Howard", "S1058", 58, 56],
+  ["Kylie Ramos", "S1059", 100, 62],
+  ["Allison Cox", "S1060", 70, 76],
+  ["Audrey Ward", "S1061", 74, 86],
+  ["Claire Richardson", "S1062", 48, 68],
+  ["Lucy Watson", "S1063", 86, 77],
+  ["Stella Brooks", "S1064", 66, 55],
+  ["Hazel Chavez", "S1065", 71, 51],
+  ["Priya Patel", "S1066", 57, 75],
+  ["Mei Chen", "S1067", 92, 100],
+  ["Aisha Rahman", "S1068", 55, 55],
+  ["Diego Ramirez", "S1069", 54, 51],
+  ["Sofia Alvarez", "S1070", 76, 61],
+  ["Jamal Washington", "S1071", 93, 69],
+  ["Omar Haddad", "S1072", 87, 81],
+  ["Carlos Mendoza", "S1073", 77, 64],
+  ["Maria Santos", "S1074", 68, 78],
+  ["Jose Torres", "S1075", 59, 59],
+  ["Fatima Hassan", "S1076", 89, 75],
+  ["Wei Zhang", "S1077", 42, 48],
+  ["Kenji Nakamura", "S1078", 73, 72],
+  ["Aaliyah Bennett", "S1079", 85, 45],
+  ["Zoe Hart", "S1080", 69, 56],
 ];
 
 // Built-in Example class: 150 scores in a fixed order, with fictional names and IDs.
 // Score values and order stay exactly as originally generated so fits do not change.
-// Every first name and every last name is unique (short, diverse, made-up pairings).
+// Every first name and every last name is unique. The roster mixes common U.S. given
+// names (SSA favorites for children born after 2000) and Census surnames with a
+// diverse set of other familiar names.
 export const EXAMPLE_GIVEN = [
-  'Kofi', 'Juma', 'Omar', 'Anika', 'Bao', 'Linh', 'Mateo', 'Luca', 'Ben', 'Daria',
-  'Lars', 'Esra', 'Yael', 'Cian', 'Reza', 'Ama', 'Asha', 'Noor', 'Arjun', 'Keiko',
-  'Minh', 'Elena', 'Sofia', 'Ella', 'Viktor', 'Freya', 'Deniz', 'Ari', 'Maeve', 'Nima',
-  'Esi', 'Desta', 'Samir', 'Priya', 'Haru', 'Trang', 'Rafael', 'Giulia', 'Owen', 'Pavel',
-  'Nils', 'Cenk', 'Tamar', 'Eoin', 'Omid', 'Kojo', 'Imani', 'Farid', 'Rohan', 'Xin',
-  'Duc', 'Paulo', 'Bruno', 'Jack', 'Anya', 'Kaja', 'Ayla', 'Eden', 'Fiona', 'Ramin',
-  'Yaw', 'Ayan', 'Leila', 'Meera', 'Wei', 'Tuan', 'Ivy', 'Clara', 'Leah', 'Marek',
-  'Sigrid', 'Emre', 'Gil', 'Rhys', 'Sina', 'Abena', 'Sifa', 'Amir', 'Kabir', 'Mei',
-  'Niran', 'Fabio', 'Lucia', 'Noah', 'Lena', 'Maja', 'Elif', 'Maya', 'Aoife', 'Bahar',
-  'Chike', 'Lulit', 'Nabil', 'Diya', 'Yuki', 'Siti', 'Marco', 'Rosa', 'Miles', 'Petra',
-  'Stig', 'Derya', 'Shira', 'Liam', 'Laleh', 'Ngozi', 'Abeba', 'Rami', 'Neel', 'Tao',
-  'Putri', 'Ines', 'Nina', 'Ruby', 'Igor', 'Liv', 'Erol', 'Levi', 'Nora', 'Shirin',
-  'Tunde', 'Zene', 'Dina', 'Amit', 'Ling', 'Budi', 'Hugo', 'Enzo', 'Cole', 'Vera',
-  'Espen', 'Baran', 'Ora', 'Sean', 'Maryam', 'Amara', 'Saba', 'Tariq', 'Nisha', 'Akira',
-  'Dara', 'Astrid', 'Elisa', 'Diego', 'Anton', 'Carla', 'Can', 'Amos', 'Moira', 'Parisa'
+  'Emma', 'Olivia', 'Omar', 'Anika', 'Ava', 'Sophia', 'Mateo', 'Luca', 'Ben', 'Daria',
+  'Lars', 'Paisley', 'Chloe', 'Isabella', 'Natalie', 'Mia', 'Asha', 'Noor', 'Arjun', 'Keiko',
+  'Minh', 'Elena', 'Sofia', 'Ella', 'Viktor', 'Freya', 'Skylar', 'Ari', 'Maeve', 'Grace',
+  'Madison', 'Abigail', 'Samir', 'Priya', 'Emily', 'Hannah', 'Rafael', 'Giulia', 'Owen', 'Alyssa',
+  'Nils', 'Jacob', 'Tamar', 'Ethan', 'Samantha', 'Mason', 'Imani', 'Farid', 'Rohan', 'William',
+  'Michael', 'Paulo', 'Bruno', 'Jack', 'Anya', 'Camila', 'Ayla', 'Eden', 'Fiona', 'Ashley',
+  'Aiden', 'Ayan', 'Leila', 'Meera', 'Wei', 'Jayden', 'Ivy', 'Clara', 'Leah', 'Sarah',
+  'Elijah', 'Luna', 'James', 'Taylor', 'Anna', 'Alexander', 'Benjamin', 'Amir', 'Jessica', 'Mei',
+  'Daniel', 'Aria', 'Lucia', 'Noah', 'Lena', 'Hailey', 'Elif', 'Maya', 'Kayla', 'Lauren',
+  'Matthew', 'Logan', 'Violet', 'Hazel', 'Stella', 'Lucy', 'Marco', 'Rosa', 'Miles', 'Claire',
+  'Victoria', 'Lily', 'Shira', 'Liam', 'Zoe', 'David', 'Joseph', 'Rami', 'Neel', 'Zoey',
+  'Jackson', 'Ines', 'Nina', 'Ruby', 'Allison', 'Audrey', 'Alexis', 'Levi', 'Nora', 'Brianna',
+  'Anthony', 'Joshua', 'Dina', 'Riley', 'Kaylee', 'Brooklyn', 'Hugo', 'Enzo', 'Cole', 'Vera',
+  'Andrew', 'Christopher', 'Gabriel', 'Sean', 'Kylie', 'Amara', 'Samuel', 'Layla', 'Peyton', 'Aubrey',
+  'Dara', 'Astrid', 'Elisa', 'Diego', 'Anton', 'Carla', 'Ryan', 'Amos', 'John', 'Nathan',
 ];
 export const EXAMPLE_FAMILY = [
-  'Nilsen', 'Gupta', 'Vogel', 'Iqbal', 'Rocha', 'Abdi', 'Duarte', 'Mensah', 'Phan', 'Ryan',
-  'Yoon', 'Yildiz', 'Endo', 'Orlov', 'Lin', 'Lund', 'Iyer', 'Dupont', 'Hakim', 'Mendes',
-  'Mwangi', 'Alvarez', 'Diallo', 'Tran', 'Kelly', 'Choi', 'Kaya', 'Kato', 'Ivanov', 'Yang',
-  'Berg', 'Das', 'Braun', 'Osman', 'Nunes', 'Mutua', 'Lopez', 'Eze', 'Ngo', 'Duffy',
-  'Baek', 'Nouri', 'Sato', 'Petrov', 'Wang', 'Hansen', 'Kaur', 'Weber', 'Abbas', 'Melo',
-  'Otieno', 'Rojas', 'Diop', 'Dang', 'Doyle', 'Shin', 'Aydin', 'Aoki', 'Kovac', 'Zhao',
-  'Bakke', 'Nair', 'Dubois', 'Rahman', 'Silva', 'Tesfaye', 'Costa', 'Okafor', 'Pham', 'Walsh',
-  'Seo', 'Celik', 'Saito', 'Volkov', 'Huang', 'Holm', 'Mehta', 'Meier', 'Saleh', 'Dias',
-  'Girma', 'Perez', 'Asante', 'Dinh', 'Nolan', 'Park', 'Demir', 'Tanaka', 'Novak', 'Zhang',
-  'Jensen', 'Reddy', 'Becker', 'Haddad', 'Lima', 'Kiprop', 'Reyes', 'Kamara', 'Trinh', 'Quinn',
+  'Smith', 'Gupta', 'Johnson', 'Williams', 'Rocha', 'Brown', 'Duarte', 'Jones', 'Phan', 'Ryan',
+  'Yoon', 'Garcia', 'Endo', 'Miller', 'Lin', 'Davis', 'Iyer', 'Rodriguez', 'Martinez', 'Hernandez',
+  'Wilson', 'Alvarez', 'Anderson', 'Tran', 'Kelly', 'Choi', 'Kaya', 'Kato', 'Thomas', 'Yang',
+  'Taylor', 'Das', 'Moore', 'Jackson', 'Lee', 'Thompson', 'Lopez', 'White', 'Harris', 'Sanchez',
+  'Clark', 'Ramirez', 'Sato', 'Lewis', 'Wang', 'Robinson', 'Walker', 'Young', 'Allen', 'King',
+  'Wright', 'Rojas', 'Scott', 'Dang', 'Doyle', 'Shin', 'Torres', 'Hill', 'Flores', 'Zhao',
+  'Green', 'Adams', 'Nelson', 'Baker', 'Silva', 'Hall', 'Costa', 'Rivera', 'Pham', 'Campbell',
+  'Mitchell', 'Carter', 'Roberts', 'Phillips', 'Huang', 'Evans', 'Turner', 'Parker', 'Cruz', 'Edwards',
+  'Collins', 'Perez', 'Stewart', 'Morris', 'Morales', 'Park', 'Cook', 'Rogers', 'Gutierrez', 'Zhang',
+  'Ortiz', 'Morgan', 'Becker', 'Haddad', 'Lima', 'Kiprop', 'Reyes', 'Kamara', 'Trinh', 'Quinn',
   'Bae', 'Arslan', 'Goto', 'Nowak', 'Cheng', 'Haugen', 'Patel', 'Moreau', 'Hassani', 'Santos',
   'Bekele', 'Vargas', 'Osei', 'Hoang', 'Byrne', 'Kang', 'Sahin', 'Mori', 'Kozlov', 'Zhou',
   'Dahl', 'Joshi', 'Huber', 'Rashid', 'Vieira', 'Ndlovu', 'Gomez', 'Okoye', 'Nguyen', 'Murphy',
   'Kim', 'Yilmaz', 'Ito', 'Popov', 'Liu', 'Olsen', 'Sharma', 'Klein', 'Khalil', 'Pinto',
-  'Okoth', 'Diaz', 'Okoro', 'Bui', 'Foley', 'Ahn', 'Moradi', 'Ikeda', 'Urban', 'Chen'
+  'Okoth', 'Diaz', 'Okoro', 'Bui', 'Foley', 'Ahn', 'Moradi', 'Ikeda', 'Urban', 'Chen',
 ];
 
 export function exampleScores() {

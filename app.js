@@ -4,7 +4,7 @@ import { buildSummaryCard, CARD_FILE_NAME } from './card.js';
 import { buildGradebook, toCsv, downloadName, parseColumn, analyzeColumns, chooseScoreColumn, scoreMenuColumns, looksLikeHeader,
   percentColumns, importNotes, columnUseNote, resultLines, presetRows, presetRowsInUnits, PRESETS, matchPreset, resizeRows, percentLabel, pickPersonColumns, studentLabel, hasPersonColumns,
   rosterFullName, rosterByGrade, nearPopText,
-  varianceRetained, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
+  varianceRetained, countMaxBound, clampCountRowMaxes, clearLimitBounds, parseSavedPresets, upsertSavedPreset, deleteSavedPreset, applyPreset,
   findSavedPresetByName, normalizePresetName, isSavedPresetKey, isBuiltinPresetKey, exampleGradebook, DEFAULT_EXAMPLE_ID, gradePalette,
   studentCount, DEFAULT_PALETTE, PALETTE_IDS, PALETTE_ROWS, paletteAppearance, MOTION_MS, motionEase, allowMotion } from './lib.js';
 
@@ -148,10 +148,28 @@ function fillPresetMenu() {
   sel.value = current;
   $('delete-preset').hidden = !isSavedPresetKey(current);
 }
-function alert(message = '', error = false) {
-  $('alert').textContent = message;
-  $('alert').hidden = !message;
-  $('alert').classList.toggle('error', error);
+function alert(message = '', error = false, transient = false) {
+  const el = $('alert');
+  el.textContent = message;
+  el.hidden = !message;
+  el.classList.toggle('error', error);
+  if (message && transient) el.dataset.transient = '1';
+  else delete el.dataset.transient;
+}
+function clearTransientAlert() {
+  const el = $('alert');
+  if (el && el.dataset.transient === '1') alert('');
+}
+function clearTransientNotes() {
+  if (fileData) fileData.hint = '';
+  const box = $('import-note');
+  if (!box) return;
+  box.querySelectorAll('[data-transient="1"]').forEach(el => el.remove());
+  box.hidden = box.children.length === 0;
+}
+function clearTransientMessages() {
+  clearTransientAlert();
+  clearTransientNotes();
 }
 function setFitStatus(status) {
   document.body.dataset.fit = status;
@@ -186,7 +204,7 @@ function changed(options = {}) {
     solution = manualFit = proposed = activeLimits = null;
   }
   proposed = activeLimits = null;
-  alert();
+  clearTransientMessages();
   save();
   fillPresetMenu();
   update();
@@ -194,6 +212,13 @@ function changed(options = {}) {
   scheduleFit(options.immediate ? 0 : FIT_DELAY_MS);
 }
 function gradeCap() { return Math.min(15, dataset?.d ?? 15); }
+function countCap(k = rows.length) { return countMaxBound(dataset?.n ?? 50000, k); }
+function clampPolicyCountMaxes() {
+  if (units !== 'count') return false;
+  const before = rows.map(r => r.max).join('\0');
+  rows = clampCountRowMaxes(rows, dataset?.n ?? 50000);
+  return rows.map(r => r.max).join('\0') !== before;
+}
 function addGrade() {
   if (rows.length >= gradeCap()) return;
   rows = resizeRows(rows, rows.length + 1, {units, n: dataset?.n ?? 50000});
@@ -248,10 +273,21 @@ function limitInputs() {
       } else {
         input.type = 'number';
         input.min = units === 'count' && key === 'min' ? '1' : '0';
-        input.max = String(units === 'percent' ? 100 : dataset?.n ?? 50000);
+        input.max = String(units === 'percent' ? 100 : countCap());
         input.step = 'any';
       }
-      input.addEventListener('input', () => {row[key] = input.value; changed();});
+      input.addEventListener('input', () => {
+        row[key] = input.value;
+        if (units === 'count' && key === 'max') {
+          const cap = countCap();
+          const v = Number(row.max);
+          if (Number.isFinite(v) && v > cap) {
+            row.max = String(cap);
+            input.value = row.max;
+          }
+        }
+        changed();
+      });
       if (key !== 'label') td.append(input);
     }
     const students = tr.insertCell();
@@ -285,12 +321,14 @@ function parsePolicy() {
   rows.forEach((row, j) => {
     const min = Number(row.min);
     const max = Number(row.max);
-    const limit = units === 'percent' ? 100 : dataset.n;
+    const limit = units === 'percent' ? 100 : countMaxBound(dataset.n, rows.length);
     if (!row.min || !row.max || !Number.isFinite(min) || !Number.isFinite(max) ||
         min < (units === 'count' ? 1 : 0) || max < min || max > limit) {
       const lo = units === 'count' ? 1 : 0;
       if (units === 'count' && Number.isFinite(max) && max > limit)
-        throw new Error(labels[j] + ' allows up to ' + max + ' students, but this class has only ' + limit + '. Lower that maximum, or clear the limits and set them for this class.');
+        throw new Error(labels[j] + ' allows up to ' + max + ' students, but with ' + rows.length +
+          ' grades this class of ' + dataset.n + ' can give at most ' + limit +
+          ' to any one grade. Lower that maximum, or clear the limits and set them for this class.');
       throw new Error(labels[j] + ' needs a minimum and maximum between ' + lo + ' and ' + limit + ', with the minimum no larger than the maximum.');
     }
     if (units === 'percent') {
@@ -316,7 +354,7 @@ function parsePolicy() {
 
 function solverLimits() {
   const k = rows.length;
-  if (!useLimits) return {lower: Array(k).fill(1), upper: Array(k).fill(dataset.n), note: ''};
+  if (!useLimits) return {lower: Array(k).fill(1), upper: Array(k).fill(countMaxBound(dataset.n, k)), note: ''};
   return parsePolicy();
 }
 function syncLimitsMode() {
@@ -578,6 +616,7 @@ function update() {
   paintGradeNames(fit?.cuts, rows.map(r => r.label), dataset);
 }
 async function manual(cuts) {
+  clearTransientMessages();
   const request = ++inspection;
   const stamp = edit;
   try {
@@ -792,7 +831,13 @@ const localeDecimal = (() => {
 })();
 function renderNotes(notes) {
   const box = $('import-note');
-  box.replaceChildren(...notes.map(note => Object.assign(document.createElement('p'), {className: note.kind, textContent: note.text})));
+  box.replaceChildren(...notes.map(note => {
+    const p = document.createElement('p');
+    p.className = note.kind;
+    p.textContent = note.text;
+    if (note.transient) p.dataset.transient = '1';
+    return p;
+  }));
   box.hidden = notes.length === 0;
 }
 function updateColumnUse(scoreCol, people) {
@@ -831,7 +876,7 @@ function countLimitsFitClass(n) {
     const min = Number(row.min);
     const max = Number(row.max);
     return row.min && row.max && Number.isInteger(min) && Number.isInteger(max)
-      && min >= 1 && max >= min && max <= n;
+      && min >= 1 && max >= min && max <= countMaxBound(n, rows.length);
   });
 }
 function countLimitsCoverClass(n) {
@@ -910,16 +955,19 @@ async function prepareData(records, label, notes = []) {
       save();
     } else if (units === 'count' && builtinKey) {
       rows = presetRowsInUnits(builtinKey, 'count', data.n);
-    } else if (units === 'count' && !countLimitsCoverClass(data.n)) {
-      const key = presetKeyByLabels(rows);
-      if (key) {
-        rows = presetRowsInUnits(key, 'count', data.n);
-      } else {
-        applyFirstLoadPolicy(data.n);
-        alert('The previous student-count limits did not fit this class of ' + data.n + '. Limits were reset to the defaults for this class.');
+    } else if (units === 'count') {
+      rows = clampCountRowMaxes(rows, data.n);
+      if (!countLimitsCoverClass(data.n)) {
+        const key = presetKeyByLabels(rows);
+        if (key) {
+          rows = presetRowsInUnits(key, 'count', data.n);
+        } else {
+          applyFirstLoadPolicy(data.n);
+          alert('The previous student-count limits did not fit this class of ' + data.n + '. Limits were reset to the defaults for this class.');
+        }
+        fillPresetMenu();
+        save();
       }
-      fillPresetMenu();
-      save();
     }
     totalFit = await call('inspect', {cuts: [0, data.d]});
     if (token !== generation) return;
@@ -1087,15 +1135,17 @@ $('apply').addEventListener('click', () => {
   changed({immediate: true});
   limitInputs();
 });
-$('reset-cuts').addEventListener('click', () => {++inspection; manualFit = null; update();});
+$('reset-cuts').addEventListener('click', () => {clearTransientMessages(); ++inspection; manualFit = null; update();});
 $('show-reference').checked = preferences.show !== false;
-$('show-reference').addEventListener('change', () => { save(); update(); });
+$('show-reference').addEventListener('change', () => { clearTransientMessages(); save(); update(); });
 $('show-curve').checked = preferences.showCurve !== false;
 $('show-curve').addEventListener('change', () => {
+  clearTransientMessages();
   save();
   plot.setShowCurve($('show-curve').checked);
 });
 $('bar-width').addEventListener('change', () => {
+  clearTransientMessages();
   const next = BAR_WIDTH_IDS.includes($('bar-width').value) ? $('bar-width').value : 'auto';
   barWidth = next;
   $('bar-width').value = next;
@@ -1107,7 +1157,7 @@ $('use-limits').setAttribute('aria-checked', String(useLimits));
 $('use-limits').addEventListener('change', () => {
   useLimits = $('use-limits').checked;
   proposed = null;
-  alert();
+  clearTransientMessages();
   save();
   limitInputs();
   if (dataset) changed({immediate: true});
@@ -1121,6 +1171,7 @@ function syncOrderButtons() {
 }
 function setOrder(box, next) {
   if (highFirst[box] === next) return;
+  clearTransientMessages();
   highFirst[box] = next;
   save();
   if (box === 'policy') limitInputs();
@@ -1139,6 +1190,7 @@ function syncPalettePicker() {
 function setPalette(id) {
   const next = PALETTE_IDS.includes(id) ? id : DEFAULT_PALETTE;
   if (next === colorScheme) return;
+  clearTransientMessages();
   colorScheme = next;
   save();
   syncPalettePicker();
@@ -1169,7 +1221,7 @@ $('palette-picker').addEventListener('keydown', event => {
 syncPalettePicker();
 $('clear-limits').addEventListener('click', () => {
   if (!dataset) return;
-  const bounds = clearLimitBounds({units, n: dataset.n});
+  const bounds = clearLimitBounds({units, n: dataset.n, k: rows.length});
   rows = rows.map(r => ({...r, min: bounds.min, max: bounds.max}));
   changed({immediate: true});
   limitInputs();
@@ -1190,32 +1242,36 @@ $('preset').addEventListener('change', () => {
   if (!applied) return;
   rows = applied.rows;
   units = applied.units;
+  if (units === 'count') rows = clampCountRowMaxes(rows, dataset?.n ?? 50000);
   changed({immediate: true});
   limitInputs();
 });
 $('save-preset').addEventListener('click', () => {
+  alert('');
   const suggested = isSavedPresetKey($('preset').value)
     ? (savedPresets.find(p => p.id === $('preset').value)?.name || '')
     : '';
   const entered = prompt('Name this preset', suggested);
   if (entered == null) return;
   const name = normalizePresetName(entered);
-  if (!name) { alert('Enter a name for this preset.', true); return; }
+  if (!name) { alert('Enter a name for this preset.', true, true); return; }
   const existing = findSavedPresetByName(savedPresets, name);
   if (existing && !confirm('A preset named "' + existing.name + '" already exists. Replace it?')) return;
   const result = upsertSavedPreset(savedPresets, {name, rows, units, id: existing?.id});
-  if (result.error) { alert(result.error === 'name' ? 'Enter a name for this preset.' : 'This grade list cannot be saved.', true); return; }
+  if (result.error) { alert(result.error === 'name' ? 'Enter a name for this preset.' : 'This grade list cannot be saved.', true, true); return; }
   savedPresets = result.saved;
   persistSavedPresets();
   fillPresetMenu();
   $('preset').value = result.id;
   $('delete-preset').hidden = false;
+  alert('');
 });
 $('delete-preset').addEventListener('click', () => {
   const key = $('preset').value;
   const item = savedPresets.find(p => p.id === key);
   if (!item || !isSavedPresetKey(key)) return;
   if (!confirm('Delete the preset "' + item.name + '"?')) return;
+  clearTransientMessages();
   const result = deleteSavedPreset(savedPresets, key);
   savedPresets = result.saved;
   persistSavedPresets();
@@ -1236,8 +1292,9 @@ $('units').addEventListener('change', () => {
     }
   } catch {
     rows = rows.map(r => ({...r, min: target === 'count' ? '1' : '0',
-      max: target === 'count' ? String(dataset?.n ?? 50000) : '100'}));
+      max: target === 'count' ? String(countMaxBound(dataset?.n ?? 50000, rows.length)) : '100'}));
   }
+  if (target === 'count') rows = clampCountRowMaxes(rows, dataset?.n ?? 50000);
   if (old !== target) {units = target; changed({immediate: true}); limitInputs();}
 });
 function shareModel() {
